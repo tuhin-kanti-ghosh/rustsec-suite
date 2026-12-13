@@ -2,7 +2,7 @@
 
 A local, offline-first web application security workbench written in Rust.
 
-**Status: Phase 6.** Phases 1-2 (desktop shell, projects, scope-enforced HTTP/1.1
+**Status: Phase 7.** Phases 1-2 (desktop shell, projects, scope-enforced HTTP/1.1
 forward proxy with captured history and opaque CONNECT tunnels) are joined by optional
 TLS interception: with a locally generated CA installed in your client and interception
 enabled, HTTPS traffic is decrypted and captured like plaintext. The scanner,
@@ -50,6 +50,9 @@ intruder, and reporting are **not implemented**. No UI control pretends otherwis
   analysis (no traffic) and bounded active probes (reflection, CORS, TRACE)
   whose findings are stored, deduped, and triageable (open/acknowledged/
   false positive) with links to evidence exchanges.
+- Notes on exchanges and findings, plus one-click HTML report export
+  (scope, findings, scan history) written into the project `reports/`
+  directory — evidence snippets only, false positives excluded by default.
 
 ## Deliberately not implemented
 

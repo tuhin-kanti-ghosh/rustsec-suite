@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic
 versioning.
 
+## [0.7.0] - 2026-12-14
+
+### Added
+
+- Notes attached to captured exchanges and findings (one parent, cascade
+  with exchange deletion), editable from both detail screens.
+- HTML report export: scope rules, findings grouped by severity (false
+  positives excluded unless opted in), and recent scan runs, rendered with
+  full escaping and written atomically to `<project>/reports/`.
+
 ## [0.6.0] - 2026-12-14
 
 ### Added

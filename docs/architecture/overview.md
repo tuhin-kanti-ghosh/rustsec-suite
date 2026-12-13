@@ -1,6 +1,6 @@
 # RustSec Suite — Architecture Overview
 
-Status: Phase 6 implemented (proxy, scope, history, CONNECT, TLS interception, Repeater, Intruder, Scanner). This document describes
+Status: Phase 7 implemented (proxy, scope, history, CONNECT, TLS interception, Repeater, Intruder, Scanner, Reporting). This document describes
 the target architecture and the decisions Phases 1-2 fix. Features described for later
 phases are explicitly marked as designed, not implemented.
 
@@ -189,6 +189,12 @@ table); passive checks are pure functions over detail-loaded exchanges;
 active probes run on a scanner engine thread through `send_direct`
 (`source = scanner`), capped at 50 GET templates. Findings dedupe on
 check+target among open/acknowledged rows (migration `0005`).
+
+Phase 7 notes: notes are single-parent rows (migration `0006`) shown in
+exchange/finding detail; reports are rendered by core as escaped,
+self-contained HTML (evidence snippets only, no bodies) and written via the
+private atomic writer into `<project>/reports/`. Report templates remain
+deferred.
 
 ## 6. TLS interception workflow (Phase 3 implemented)
 

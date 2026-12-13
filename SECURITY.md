@@ -10,6 +10,7 @@
 | `0.4.x` (Phase 4) | Supported for security reports |
 | `0.5.x` (Phase 5) | Supported for security reports |
 | `0.6.x` (Phase 6) | Supported for security reports |
+| `0.7.x` (Phase 7) | Supported for security reports |
 
 ## Reporting a vulnerability
 
@@ -56,6 +57,14 @@ false positive) is stored per finding.
   engine; every probe is a recorded `scanner` exchange.
 - Findings dedupe per check+target while open/acknowledged; re-scans do not
   pile up duplicates.
+
+## Phase 7 posture
+
+Reports are local files in the project `reports/` directory (0600 via the
+private atomic writer). They contain findings evidence snippets and scope
+rules only — never traffic bodies or full headers — and every interpolated
+string is HTML-escaped. Treat report files as sensitive: they disclose
+hostnames, paths, and security observations.
 
 ## Phase 3 posture
 
