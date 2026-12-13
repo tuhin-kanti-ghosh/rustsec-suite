@@ -201,19 +201,7 @@ impl ProjectStore {
         Ok(Some(CapturedExchange {
             id: parsed_id,
             started_at: parse_timestamp(&started_text, "http_exchanges.started_at")?,
-            source: {
-                let text: String = row.try_get("source")?;
-                match text.as_str() {
-                    "proxy" => TrafficSource::Proxy,
-                    "repeater" => TrafficSource::Repeater,
-                    other => {
-                        return Err(StorageError::CorruptData {
-                            context: "http_exchanges",
-                            detail: format!("invalid source {other:?}"),
-                        });
-                    }
-                }
-            },
+            source: parse_source(&row)?,
             scope: {
                 let text: String = row.try_get("scope_status")?;
                 parse_scope_status(&text).ok_or_else(|| StorageError::CorruptData {
@@ -267,6 +255,18 @@ fn empty_body() -> BodyRef {
         observed_len: 0,
         truncated: false,
         sha256: EMPTY_SHA256,
+    }
+}
+
+fn parse_source(row: &SqliteRow) -> Result<TrafficSource, StorageError> {
+    let text: String = row.try_get("source")?;
+    match text.as_str() {
+        "proxy" => Ok(TrafficSource::Proxy),
+        "repeater" => Ok(TrafficSource::Repeater),
+        other => Err(StorageError::CorruptData {
+            context: "http_exchanges",
+            detail: format!("invalid source {other:?}"),
+        }),
     }
 }
 
