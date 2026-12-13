@@ -10,13 +10,14 @@ pub mod scope;
 pub use capture::{
     BodyRef, CapturedExchange, CapturedRequest, CapturedResponse, DirectRequest, ExchangeDetail,
     ExchangeSummary, ExchangeTiming, Finding, FindingStatus, HeaderField, HistoryFilter,
-    HttpVersion, IntruderResultSummary, IntruderRun, NewWsFrame, Note, NoteParent, ScanMode,
-    ScanRun, ScanRunStatus, ScanRunSummary, ScopeStatus, Severity, SiteMapNode, TrafficSource,
-    WsDirection, WsFrameSummary,
+    HttpVersion, IntruderResultSummary, IntruderRun, NewWsFrame, Note, NoteParent, PluginHook,
+    PluginInfo, ScanMode, ScanRun, ScanRunStatus, ScanRunSummary, ScopeStatus, Severity,
+    SiteMapNode, TrafficSource, WsDirection, WsFrameSummary,
 };
 pub use fs::{create_private_dir, ensure_private_dir, write_private_file_atomic};
 pub use ids::{
-    FindingId, IdParseError, IntruderRunId, NoteId, ProjectId, RequestId, ScanRunId, ScopeRuleId,
+    FindingId, IdParseError, IntruderRunId, NoteId, PluginId, ProjectId, RequestId, ScanRunId,
+    ScopeRuleId,
 };
 pub use project::{
     MAX_DESCRIPTION_CHARS, MAX_NAME_CHARS, NameError, NewProject, ProjectSummary,

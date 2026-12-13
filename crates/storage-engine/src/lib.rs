@@ -5,6 +5,7 @@ mod global;
 mod history;
 mod intruder;
 mod notes;
+mod plugins;
 mod pool;
 mod project;
 mod scanner_store;

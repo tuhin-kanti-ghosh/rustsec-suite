@@ -531,3 +531,40 @@ pub struct WsFrameSummary {
     pub fin: bool,
     pub created_at: DateTime<Utc>,
 }
+
+/// The plugin hook this build supports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PluginHook {
+    TransformRequestHeaders,
+}
+
+impl PluginHook {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::TransformRequestHeaders => "transform_request_headers",
+        }
+    }
+}
+
+impl std::str::FromStr for PluginHook {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "transform_request_headers" => Ok(Self::TransformRequestHeaders),
+            other => Err(format!("invalid plugin hook {other:?}")),
+        }
+    }
+}
+
+/// One imported plugin registered in a project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginInfo {
+    pub id: crate::PluginId,
+    pub name: String,
+    pub hook: PluginHook,
+    pub filename: String,
+    pub enabled: bool,
+    pub created_at: DateTime<Utc>,
+}
