@@ -4,6 +4,6 @@ mod core;
 mod error;
 mod ops;
 
-pub use self::core::{PROJECT_DB_FILE, SuiteCore};
+pub use self::core::{BODY_PREVIEW_LIMIT, PROJECT_DB_FILE, SuiteCore};
 pub use error::CoreError;
 pub use ops::{CoreOps, OpOutcome, OpRequest, SubmitError};

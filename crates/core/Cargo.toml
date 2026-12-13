@@ -13,6 +13,7 @@ chrono.workspace = true
 rustsec-common.workspace = true
 rustsec-configuration.workspace = true
 rustsec-event-system.workspace = true
+rustsec-proxy.workspace = true
 rustsec-storage.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

@@ -1,4 +1,4 @@
-use rustsec_common::{NameError, ProjectId};
+use rustsec_common::{NameError, ProjectId, RequestId, ScopeError};
 use rustsec_configuration::ConfigError;
 use rustsec_storage::StorageError;
 
@@ -19,4 +19,12 @@ pub enum CoreError {
     },
     #[error("i/o error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("project is not open")]
+    ProjectNotOpen,
+    #[error("invalid scope pattern: {0}")]
+    InvalidScope(#[from] ScopeError),
+    #[error("proxy error: {0}")]
+    Proxy(#[from] rustsec_proxy::ProxyError),
+    #[error("exchange not found: {0}")]
+    ExchangeNotFound(RequestId),
 }

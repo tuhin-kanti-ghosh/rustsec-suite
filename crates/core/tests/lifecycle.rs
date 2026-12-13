@@ -52,7 +52,7 @@ async fn full_lifecycle_persists_and_emits() {
     assert_eq!(projects.len(), 1);
     assert_eq!(projects[0].name, "Renamed");
 
-    core.close_project(created.id);
+    core.close_project(created.id).await;
     let seen = drain_events(&mut events);
     assert!(matches!(seen[0], AppEvent::ProjectCreated { .. }));
     assert!(matches!(seen[1], AppEvent::ProjectOpened { .. }));

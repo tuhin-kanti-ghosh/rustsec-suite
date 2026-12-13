@@ -4,7 +4,12 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use rustsec_common::{NewProject, ProjectId, ProjectSummary};
+use std::net::SocketAddr;
+
+use rustsec_common::{
+    ExchangeDetail, ExchangeSummary, HistoryFilter, NewProject, ProjectId, ProjectSummary,
+    ProxyMetrics, ProxyState, RequestId, ScopeKind, ScopeRule, ScopeRuleId,
+};
 use rustsec_configuration::{AppConfig, AppPaths};
 use rustsec_event_system::EventBus;
 
@@ -15,24 +20,129 @@ const COMMAND_CAPACITY: usize = 16;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpRequest {
     ListProjects,
-    CreateProject { name: String, description: String },
-    OpenProject { id: ProjectId },
-    RenameProject { id: ProjectId, name: String },
-    CloseProject { id: ProjectId },
-    SaveConfig { config: AppConfig },
+    CreateProject {
+        name: String,
+        description: String,
+    },
+    OpenProject {
+        id: ProjectId,
+    },
+    RenameProject {
+        id: ProjectId,
+        name: String,
+    },
+    CloseProject {
+        id: ProjectId,
+    },
+    SaveConfig {
+        config: AppConfig,
+    },
+    StartProxy {
+        project_id: ProjectId,
+    },
+    StopProxy,
+    ProxyStatus,
+    ListScope {
+        project_id: ProjectId,
+    },
+    AddScopeRule {
+        project_id: ProjectId,
+        pattern: String,
+        kind: ScopeKind,
+    },
+    DeleteScopeRule {
+        project_id: ProjectId,
+        rule_id: ScopeRuleId,
+    },
+    SetAllowPrivateTargets {
+        project_id: ProjectId,
+        allow: bool,
+    },
+    ListExchanges {
+        project_id: ProjectId,
+        offset: u32,
+        filter: HistoryFilter,
+    },
+    GetExchange {
+        project_id: ProjectId,
+        request_id: RequestId,
+    },
+    ClearHistory {
+        project_id: ProjectId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpOutcome {
-    Ready { projects: Vec<ProjectSummary> },
-    Projects { projects: Vec<ProjectSummary> },
-    Created { project: ProjectSummary },
-    Opened { project: ProjectSummary },
-    Renamed { project: ProjectSummary },
-    Closed { project_id: ProjectId },
-    ConfigSaved { config: AppConfig },
-    Failed { message: String },
-    Fatal { message: String },
+    Ready {
+        projects: Vec<ProjectSummary>,
+    },
+    Projects {
+        projects: Vec<ProjectSummary>,
+    },
+    Created {
+        project: ProjectSummary,
+    },
+    Opened {
+        project: ProjectSummary,
+    },
+    Renamed {
+        project: ProjectSummary,
+    },
+    Closed {
+        project_id: ProjectId,
+    },
+    ConfigSaved {
+        config: AppConfig,
+    },
+    ProxyStarted {
+        project_id: ProjectId,
+        addr: SocketAddr,
+    },
+    ProxyStopped {
+        project_id: ProjectId,
+    },
+    ProxyStatus {
+        state: ProxyState,
+        counters: ProxyMetrics,
+    },
+    Scope {
+        project_id: ProjectId,
+        rules: Vec<ScopeRule>,
+        allow_private_targets: bool,
+    },
+    ScopeRuleAdded {
+        project_id: ProjectId,
+        rules: Vec<ScopeRule>,
+    },
+    ScopeRuleDeleted {
+        project_id: ProjectId,
+        rules: Vec<ScopeRule>,
+    },
+    PrivateTargetsChanged {
+        project_id: ProjectId,
+        allow: bool,
+    },
+    Exchanges {
+        project_id: ProjectId,
+        rows: Vec<ExchangeSummary>,
+        offset: u32,
+        has_more: bool,
+    },
+    Exchange {
+        project_id: ProjectId,
+        detail: Box<ExchangeDetail>,
+    },
+    HistoryCleared {
+        project_id: ProjectId,
+        removed: u64,
+    },
+    Failed {
+        message: String,
+    },
+    Fatal {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -179,12 +289,95 @@ async fn handle(core: &SuiteCore, request: OpRequest) -> OpOutcome {
             Err(error) => failed(&error),
         },
         OpRequest::CloseProject { id } => {
-            core.close_project(id);
+            core.close_project(id).await;
             OpOutcome::Closed { project_id: id }
         }
         OpRequest::SaveConfig { config } => match core.save_config(config.clone()) {
             Ok(()) => OpOutcome::ConfigSaved { config },
             Err(error) => failed(&error),
+        },
+        other => handle_network(core, other).await,
+    }
+}
+
+async fn handle_network(core: &SuiteCore, request: OpRequest) -> OpOutcome {
+    match request {
+        OpRequest::StartProxy { project_id } => match core.start_proxy(project_id).await {
+            Ok(addr) => OpOutcome::ProxyStarted { project_id, addr },
+            Err(error) => failed(&error),
+        },
+        OpRequest::StopProxy => match core.stop_proxy() {
+            Some(project_id) => OpOutcome::ProxyStopped { project_id },
+            None => OpOutcome::ProxyStatus {
+                state: ProxyState::Stopped,
+                counters: ProxyMetrics::default(),
+            },
+        },
+        OpRequest::ProxyStatus => {
+            let (state, counters) = core.proxy_status();
+            OpOutcome::ProxyStatus { state, counters }
+        }
+        OpRequest::ListScope { project_id } => match core.list_scope(project_id).await {
+            Ok((rules, allow_private_targets)) => OpOutcome::Scope {
+                project_id,
+                rules,
+                allow_private_targets,
+            },
+            Err(error) => failed(&error),
+        },
+        OpRequest::AddScopeRule {
+            project_id,
+            pattern,
+            kind,
+        } => match core.add_scope_rule(project_id, &pattern, kind).await {
+            Ok(rules) => OpOutcome::ScopeRuleAdded { project_id, rules },
+            Err(error) => failed(&error),
+        },
+        OpRequest::DeleteScopeRule {
+            project_id,
+            rule_id,
+        } => match core.delete_scope_rule(project_id, rule_id).await {
+            Ok(rules) => OpOutcome::ScopeRuleDeleted { project_id, rules },
+            Err(error) => failed(&error),
+        },
+        OpRequest::SetAllowPrivateTargets { project_id, allow } => {
+            match core.set_allow_private_targets(project_id, allow).await {
+                Ok(()) => OpOutcome::PrivateTargetsChanged { project_id, allow },
+                Err(error) => failed(&error),
+            }
+        }
+        OpRequest::ListExchanges {
+            project_id,
+            offset,
+            filter,
+        } => match core.list_exchanges(project_id, &filter, offset).await {
+            Ok((rows, has_more)) => OpOutcome::Exchanges {
+                project_id,
+                rows,
+                offset,
+                has_more,
+            },
+            Err(error) => failed(&error),
+        },
+        OpRequest::GetExchange {
+            project_id,
+            request_id,
+        } => match core.get_exchange(project_id, request_id).await {
+            Ok(detail) => OpOutcome::Exchange {
+                project_id,
+                detail: Box::new(detail),
+            },
+            Err(error) => failed(&error),
+        },
+        OpRequest::ClearHistory { project_id } => match core.clear_history(project_id).await {
+            Ok(removed) => OpOutcome::HistoryCleared {
+                project_id,
+                removed,
+            },
+            Err(error) => failed(&error),
+        },
+        _ => OpOutcome::Failed {
+            message: "unhandled operation".into(),
         },
     }
 }

@@ -1,20 +1,42 @@
 use std::{
     fs,
-    sync::{PoisonError, RwLock},
+    net::SocketAddr,
+    sync::{Arc, PoisonError, RwLock},
+    time::Duration,
 };
 
 use chrono::Utc;
 use rustsec_common::{
-    NewProject, ProjectId, ProjectSummary, create_private_dir, ensure_private_dir,
-    normalize_description, normalize_project_name, slugify,
+    BodyRef, ExchangeDetail, ExchangeSummary, HistoryFilter, NewProject, ProjectId, ProjectSummary,
+    ProxyMetrics, ProxyState, RequestId, ScopeKind, ScopePolicy, ScopeRule, ScopeSpec,
+    create_private_dir, ensure_private_dir, normalize_description, normalize_project_name, slugify,
 };
 use rustsec_configuration::{AppConfig, AppPaths};
 use rustsec_event_system::{AppEvent, EventBus};
+use rustsec_proxy::{ProxyHandle, ProxySettings};
 use rustsec_storage::{GlobalStore, ProjectMetadata, ProjectStore};
 
 use crate::CoreError;
 
 pub const PROJECT_DB_FILE: &str = "project.db";
+
+/// Maximum body bytes returned to the UI in an exchange preview.
+pub const BODY_PREVIEW_LIMIT: usize = 256 * 1024;
+const HISTORY_PAGE_SIZE: u32 = 50;
+
+#[derive(Debug)]
+struct ActiveProject {
+    id: ProjectId,
+    summary: ProjectSummary,
+    store: ProjectStore,
+}
+
+#[derive(Debug)]
+struct RunningProxy {
+    project_id: ProjectId,
+    handle: ProxyHandle,
+    policy: Arc<RwLock<ScopePolicy>>,
+}
 
 /// Owns the project registry and the in-memory configuration. All methods are
 /// safe to call from a worker thread; none of them touch the UI.
@@ -24,6 +46,8 @@ pub struct SuiteCore {
     config: RwLock<AppConfig>,
     global: GlobalStore,
     events: EventBus,
+    active: RwLock<Option<ActiveProject>>,
+    proxy: RwLock<Option<RunningProxy>>,
 }
 
 impl SuiteCore {
@@ -40,6 +64,8 @@ impl SuiteCore {
             config: RwLock::new(config),
             global,
             events,
+            active: RwLock::new(None),
+            proxy: RwLock::new(None),
         })
     }
 
@@ -121,16 +147,26 @@ impl SuiteCore {
     }
 
     pub async fn open_project(&self, id: ProjectId) -> Result<ProjectSummary, CoreError> {
+        // Switching projects stops the old proxy and closes its store first.
+        self.stop_proxy();
+        self.close_active_store().await;
+
         let summary = self
             .global
             .find(id)
             .await?
             .ok_or(CoreError::ProjectNotFound(id))?;
         let (store, metadata) = self.open_verified(id, &summary).await?;
-        store.close().await;
+        let retention_days = i64::from(self.config().storage.retention_days);
+        let cutoff = Utc::now() - chrono::Duration::days(retention_days);
+        if let Err(error) = store.purge_history_before(cutoff).await {
+            store.close().await;
+            return Err(error.into());
+        }
 
         let now = Utc::now();
         if !self.global.touch(id, now).await? {
+            store.close().await;
             return Err(CoreError::ProjectNotFound(id));
         }
 
@@ -138,8 +174,13 @@ impl SuiteCore {
             name: metadata.name,
             description: metadata.description,
             last_opened_at: Some(now),
-            ..summary
+            ..summary.clone()
         };
+        *self.active.write().unwrap_or_else(PoisonError::into_inner) = Some(ActiveProject {
+            id,
+            summary: opened.clone(),
+            store,
+        });
         self.events.emit(AppEvent::ProjectOpened {
             project_id: id,
             name: opened.name.clone(),
@@ -178,8 +219,222 @@ impl SuiteCore {
         Ok(renamed)
     }
 
-    pub fn close_project(&self, id: ProjectId) {
+    pub async fn close_project(&self, id: ProjectId) {
+        let belongs = self
+            .proxy
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|running| running.project_id == id);
+        if belongs {
+            self.stop_proxy();
+        }
+        let is_active = self
+            .active
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|active| active.id == id);
+        if is_active {
+            self.close_active_store().await;
+        }
         self.events.emit(AppEvent::ProjectClosed { project_id: id });
+    }
+
+    async fn close_active_store(&self) {
+        let previous = self
+            .active
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(active) = previous {
+            active.store.close().await;
+        }
+    }
+
+    fn active_store(&self, project_id: ProjectId) -> Result<ProjectStore, CoreError> {
+        let guard = self.active.read().unwrap_or_else(PoisonError::into_inner);
+        guard
+            .as_ref()
+            .filter(|active| active.id == project_id)
+            .map(|active| active.store.clone())
+            .ok_or(CoreError::ProjectNotOpen)
+    }
+
+    fn active_summary(&self, project_id: ProjectId) -> Result<ProjectSummary, CoreError> {
+        let guard = self.active.read().unwrap_or_else(PoisonError::into_inner);
+        guard
+            .as_ref()
+            .filter(|active| active.id == project_id)
+            .map(|active| active.summary.clone())
+            .ok_or(CoreError::ProjectNotOpen)
+    }
+
+    pub async fn start_proxy(&self, project_id: ProjectId) -> Result<SocketAddr, CoreError> {
+        let summary = self.active_summary(project_id)?;
+        {
+            let guard = self.proxy.read().unwrap_or_else(PoisonError::into_inner);
+            if guard.is_some() {
+                return Err(CoreError::Proxy(rustsec_proxy::ProxyError::Runtime(
+                    "proxy is already running".into(),
+                )));
+            }
+        }
+        let store = self.active_store(project_id)?;
+        let rules = store.list_scope_rules().await?;
+        let allow_private_targets = store.metadata().await?.allow_private_targets;
+        let policy = Arc::new(RwLock::new(ScopePolicy {
+            rules,
+            allow_private_targets,
+        }));
+        let config = self.config();
+        let settings = ProxySettings {
+            listen: SocketAddr::new(config.proxy.listen_host, config.proxy.listen_port),
+            max_connections: config.proxy.max_connections,
+            connect_timeout: Duration::from_secs(config.proxy.connection_timeout_secs),
+            request_timeout: Duration::from_secs(config.proxy.request_timeout_secs),
+            capture_limit: config.storage.max_body_bytes,
+            capture_slots: 16,
+            writer_queue: 64,
+        };
+        let handle = ProxyHandle::start(
+            settings,
+            project_id,
+            summary.path.clone(),
+            Arc::clone(&policy),
+            &self.events,
+        )?;
+        let addr = handle.addr();
+        *self.proxy.write().unwrap_or_else(PoisonError::into_inner) = Some(RunningProxy {
+            project_id,
+            handle,
+            policy,
+        });
+        Ok(addr)
+    }
+
+    pub fn stop_proxy(&self) -> Option<ProjectId> {
+        let running = self
+            .proxy
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        running.map(|running| {
+            let project_id = running.project_id;
+            running.handle.stop();
+            project_id
+        })
+    }
+
+    #[must_use]
+    pub fn proxy_status(&self) -> (ProxyState, ProxyMetrics) {
+        let guard = self.proxy.read().unwrap_or_else(PoisonError::into_inner);
+        guard.as_ref().map_or_else(
+            || (ProxyState::Stopped, ProxyMetrics::default()),
+            |running| (running.handle.state(), running.handle.counters().snapshot()),
+        )
+    }
+
+    pub async fn list_scope(
+        &self,
+        project_id: ProjectId,
+    ) -> Result<(Vec<ScopeRule>, bool), CoreError> {
+        let store = self.active_store(project_id)?;
+        let rules = store.list_scope_rules().await?;
+        let allow = store.metadata().await?.allow_private_targets;
+        Ok((rules, allow))
+    }
+
+    pub async fn add_scope_rule(
+        &self,
+        project_id: ProjectId,
+        pattern: &str,
+        kind: ScopeKind,
+    ) -> Result<Vec<ScopeRule>, CoreError> {
+        let spec = ScopeSpec::parse(pattern, kind)?;
+        let store = self.active_store(project_id)?;
+        store.add_scope_rule(spec).await?;
+        self.reload_live_policy(&store).await?;
+        Ok(store.list_scope_rules().await?)
+    }
+
+    pub async fn delete_scope_rule(
+        &self,
+        project_id: ProjectId,
+        rule_id: rustsec_common::ScopeRuleId,
+    ) -> Result<Vec<ScopeRule>, CoreError> {
+        let store = self.active_store(project_id)?;
+        store.delete_scope_rule(rule_id).await?;
+        self.reload_live_policy(&store).await?;
+        Ok(store.list_scope_rules().await?)
+    }
+
+    pub async fn set_allow_private_targets(
+        &self,
+        project_id: ProjectId,
+        allow: bool,
+    ) -> Result<(), CoreError> {
+        let store = self.active_store(project_id)?;
+        store.set_allow_private_targets(allow).await?;
+        self.reload_live_policy(&store).await
+    }
+
+    async fn reload_live_policy(&self, store: &ProjectStore) -> Result<(), CoreError> {
+        let rules = store.list_scope_rules().await?;
+        let allow = store.metadata().await?.allow_private_targets;
+        let guard = self.proxy.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(running) = guard.as_ref() {
+            *running
+                .policy
+                .write()
+                .unwrap_or_else(PoisonError::into_inner) = ScopePolicy {
+                rules,
+                allow_private_targets: allow,
+            };
+        }
+        Ok(())
+    }
+
+    pub async fn list_exchanges(
+        &self,
+        project_id: ProjectId,
+        filter: &HistoryFilter,
+        offset: u32,
+    ) -> Result<(Vec<ExchangeSummary>, bool), CoreError> {
+        let store = self.active_store(project_id)?;
+        let mut rows = store
+            .list_exchanges(filter, HISTORY_PAGE_SIZE + 1, offset)
+            .await?;
+        let has_more = rows.len() > HISTORY_PAGE_SIZE as usize;
+        rows.truncate(HISTORY_PAGE_SIZE as usize);
+        Ok((rows, has_more))
+    }
+
+    pub async fn get_exchange(
+        &self,
+        project_id: ProjectId,
+        request_id: RequestId,
+    ) -> Result<ExchangeDetail, CoreError> {
+        let store = self.active_store(project_id)?;
+        let mut exchange = store
+            .exchange(request_id)
+            .await?
+            .ok_or(CoreError::ExchangeNotFound(request_id))?;
+        let request_preview_truncated = cap_body(&mut exchange.request.body);
+        let response_preview_truncated = exchange
+            .response
+            .as_mut()
+            .is_some_and(|response| cap_body(&mut response.body));
+        Ok(ExchangeDetail {
+            exchange,
+            request_preview_truncated,
+            response_preview_truncated,
+        })
+    }
+
+    pub async fn clear_history(&self, project_id: ProjectId) -> Result<u64, CoreError> {
+        let store = self.active_store(project_id)?;
+        Ok(store.clear_history().await?)
     }
 
     async fn open_verified(
@@ -202,5 +457,14 @@ impl SuiteCore {
                 Err(error.into())
             }
         }
+    }
+}
+
+fn cap_body(body: &mut BodyRef) -> bool {
+    if body.captured.len() > BODY_PREVIEW_LIMIT {
+        body.captured.truncate(BODY_PREVIEW_LIMIT);
+        true
+    } else {
+        false
     }
 }
