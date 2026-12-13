@@ -182,6 +182,10 @@ impl SuiteApp {
                 ui.horizontal(|ui| {
                     let save_widget = widgets::primary_button_widget(ui, "Save settings");
                     if ui.add_enabled(idle && changed, save_widget).clicked() {
+                        // The TLS flag is applied immediately via its own op and
+                        // kept in self.config; never let a stale draft revert it.
+                        draft.config.security.tls_interception_enabled =
+                            self.tls_interception_enabled;
                         match draft.config.validate() {
                             Ok(()) => {
                                 draft.error = None;

@@ -14,6 +14,9 @@ use time::{Duration, OffsetDateTime};
 use crate::{CaMaterial, TlsError, ca::CA_COMMON_NAME};
 
 const LEAF_VALIDITY_DAYS: i64 = 7;
+/// Re-mint leaves before their 7-day validity lapses (1 day of margin).
+#[allow(clippy::duration_suboptimal_units)] // from_days is not const-stable yet
+const LEAF_RENEW_AFTER: std::time::Duration = std::time::Duration::from_secs(6 * 24 * 60 * 60);
 const MAX_CACHED_HOSTS: usize = 256;
 
 // ring's default_provider is deprecated in rustls >= 0.23.48 only because it
@@ -29,7 +32,7 @@ struct Inner {
     ca_cert_der: CertificateDer<'static>,
     issuer_params: CertificateParams,
     issuer_key: KeyPair,
-    leaves: Mutex<HashMap<String, Arc<rustls::sign::CertifiedKey>>>,
+    leaves: Mutex<HashMap<String, (std::time::Instant, Arc<rustls::sign::CertifiedKey>)>>,
 }
 
 impl Inner {
@@ -40,7 +43,9 @@ impl Inner {
                 .leaves
                 .lock()
                 .map_err(|_| TlsError::Crypto("leaf cache lock poisoned".into()))?;
-            if let Some(existing) = cache.get(&key) {
+            if let Some((minted_at, existing)) = cache.get(&key)
+                && minted_at.elapsed() < LEAF_RENEW_AFTER
+            {
                 return Ok(Arc::clone(existing));
             }
         }
@@ -79,7 +84,7 @@ impl Inner {
         if cache.len() >= MAX_CACHED_HOSTS {
             cache.clear();
         }
-        cache.insert(key, Arc::clone(&certified));
+        cache.insert(key, (std::time::Instant::now(), Arc::clone(&certified)));
         Ok(certified)
     }
 }
