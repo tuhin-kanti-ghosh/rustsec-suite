@@ -1,4 +1,5 @@
 mod exchange;
+mod findings;
 mod history;
 mod intruder;
 mod project;
@@ -6,3 +7,4 @@ mod projects;
 mod repeater;
 mod scope;
 mod settings;
+mod target;

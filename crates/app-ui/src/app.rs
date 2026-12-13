@@ -5,9 +5,9 @@ use std::time::{Duration, Instant};
 use eframe::App;
 use egui::{Align, Align2, Key, Layout, RichText};
 use rustsec_common::{
-    CaInfo, CapturedExchange, ExchangeDetail, ExchangeSummary, HistoryFilter,
-    IntruderResultSummary, IntruderRunId, ProjectSummary, ProxyMetrics, ProxyState, RequestId,
-    ScopeKind, ScopeRule,
+    CaInfo, CapturedExchange, ExchangeDetail, ExchangeSummary, Finding, FindingStatus,
+    HistoryFilter, IntruderResultSummary, IntruderRunId, ProjectSummary, ProxyMetrics, ProxyState,
+    RequestId, ScanRunId, ScopeKind, ScopeRule, Severity, SiteMapNode,
 };
 use rustsec_configuration::{AppConfig, AppPaths, Theme};
 use rustsec_core::{CoreOps, OpOutcome, OpRequest, SubmitError};
@@ -25,6 +25,8 @@ pub(crate) enum Screen {
     Exchange,
     Repeater,
     Intruder,
+    Target,
+    Findings,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -191,6 +193,24 @@ impl Default for IntruderState {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TargetState {
+    pub(crate) nodes: Vec<SiteMapNode>,
+    pub(crate) scan_running: bool,
+    pub(crate) scan_checked: u32,
+    pub(crate) scan_total: u32,
+    pub(crate) run_id: Option<ScanRunId>,
+    pub(crate) last_poll: Option<Instant>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FindingsState {
+    pub(crate) rows: Vec<Finding>,
+    pub(crate) severity_filter: Option<Severity>,
+    pub(crate) status_filter: Option<FindingStatus>,
+    pub(crate) selected: Option<Finding>,
+}
+
 #[derive(Debug)]
 pub(crate) struct SettingsDraft {
     pub(crate) config: AppConfig,
@@ -233,6 +253,8 @@ pub struct SuiteApp {
     pub(crate) confirm_ca_replace: bool,
     pub(crate) repeater: RepeaterState,
     pub(crate) intruder: IntruderState,
+    pub(crate) target: TargetState,
+    pub(crate) findings: FindingsState,
     pub(crate) proxy_warnings: usize,
     last_status_poll: Option<Instant>,
     applied_theme: Option<Theme>,
@@ -271,6 +293,8 @@ impl SuiteApp {
             confirm_ca_replace: false,
             repeater: RepeaterState::default(),
             intruder: IntruderState::default(),
+            target: TargetState::default(),
+            findings: FindingsState::default(),
             proxy_warnings: 0,
             last_status_poll: None,
             applied_theme: None,
@@ -371,6 +395,8 @@ impl SuiteApp {
         self.last_status_poll = None;
         self.repeater = RepeaterState::default();
         self.intruder = IntruderState::default();
+        self.target = TargetState::default();
+        self.findings = FindingsState::default();
     }
 
     pub(crate) fn open_repeater_blank(&mut self) {
@@ -424,6 +450,26 @@ impl SuiteApp {
             .headers_text
             .clone_from(&self.repeater.headers_text);
         self.intruder.body_text.clone_from(&self.repeater.body_text);
+    }
+
+    pub(crate) fn open_target(&mut self) {
+        self.screen = Screen::Target;
+        if let Some(project) = self.open_project.clone() {
+            self.submit(OpRequest::SiteMap {
+                project_id: project.id,
+            });
+        }
+    }
+
+    pub(crate) fn open_findings(&mut self) {
+        self.screen = Screen::Findings;
+        if let Some(project) = self.open_project.clone() {
+            self.submit(OpRequest::ListFindings {
+                project_id: project.id,
+                severity: self.findings.severity_filter,
+                status: self.findings.status_filter,
+            });
+        }
     }
 
     pub(crate) fn open_settings(&mut self) {
@@ -504,9 +550,32 @@ impl SuiteApp {
                     }
                 }
             }
-            AppEvent::ScanProgress { .. } => {}
-            AppEvent::ScanFinished { project_id, .. } => {
-                self.push_activity(Some(project_id), "Scan finished".to_owned());
+            AppEvent::ScanProgress {
+                project_id,
+                run_id,
+                checked,
+                total,
+            } => {
+                if self.is_active_project(project_id) && self.target.run_id == Some(run_id) {
+                    self.target.scan_checked = checked;
+                    self.target.scan_total = total;
+                    self.target.scan_running = true;
+                }
+            }
+            AppEvent::ScanFinished {
+                project_id,
+                run_id,
+                error,
+            } => {
+                if self.is_active_project(project_id) {
+                    self.push_activity(Some(project_id), "Scan finished".to_owned());
+                    if self.target.run_id == Some(run_id) {
+                        self.target.scan_running = false;
+                    }
+                    if let Some(error) = error {
+                        self.set_error(error);
+                    }
+                }
             }
             AppEvent::IntruderProgress {
                 project_id,
@@ -730,12 +799,67 @@ impl SuiteApp {
             OpOutcome::IntruderResults { rows, .. } => {
                 self.intruder.rows = rows;
             }
-            OpOutcome::SiteMapNodes { .. }
-            | OpOutcome::ScanComplete { .. }
-            | OpOutcome::ScanStarted { .. }
-            | OpOutcome::ScanStatus { .. }
-            | OpOutcome::Findings { .. }
-            | OpOutcome::FindingUpdated { .. } => {}
+            OpOutcome::SiteMapNodes { project_id, rows } => {
+                if self.is_active_project(project_id) {
+                    self.target.nodes = rows;
+                }
+            }
+            OpOutcome::ScanComplete {
+                project_id,
+                findings_created,
+                ..
+            } => {
+                if self.is_active_project(project_id) {
+                    self.target.scan_running = false;
+                    self.set_success(format!(
+                        "Passive scan complete: {findings_created} new finding(s)"
+                    ));
+                }
+            }
+            OpOutcome::ScanStarted { project_id, run_id } => {
+                if self.is_active_project(project_id) {
+                    self.target.run_id = Some(run_id);
+                    self.target.scan_running = true;
+                    self.target.scan_checked = 0;
+                    self.target.scan_total = 0;
+                }
+            }
+            OpOutcome::ScanStatus { status } => {
+                if let Some(status) = status {
+                    self.target.run_id = Some(status.run_id);
+                    self.target.scan_checked = status.checked;
+                    self.target.scan_total = status.total;
+                    self.target.scan_running = status.running;
+                }
+            }
+            OpOutcome::Findings { project_id, rows } => {
+                if self.is_active_project(project_id) {
+                    self.findings.rows = rows;
+                }
+            }
+            OpOutcome::FindingUpdated {
+                project_id,
+                finding,
+            } => {
+                if self.is_active_project(project_id) {
+                    if let Some(row) = self
+                        .findings
+                        .rows
+                        .iter_mut()
+                        .find(|row| row.id == finding.id)
+                    {
+                        *row = finding.clone();
+                    }
+                    if self
+                        .findings
+                        .selected
+                        .as_ref()
+                        .is_some_and(|s| s.id == finding.id)
+                    {
+                        self.findings.selected = Some(finding);
+                    }
+                }
+            }
             OpOutcome::RepeaterSent { exchange, .. } => {
                 self.repeater.result = Some(exchange);
                 self.set_success("Repeater request sent");
@@ -1062,6 +1186,8 @@ impl App for SuiteApp {
                 Screen::Exchange => self.exchange_screen(ui),
                 Screen::Repeater => self.repeater_screen(ui),
                 Screen::Intruder => self.intruder_screen(ui),
+                Screen::Target => self.target_screen(ui),
+                Screen::Findings => self.findings_screen(ui),
             });
 
         self.dialogs(&ctx);
@@ -1428,5 +1554,60 @@ mod tests {
             }],
         });
         assert_eq!(app.intruder.rows.len(), 1);
+    }
+
+    #[test]
+    fn scanner_outcomes_update_target_and_findings_state() {
+        let (_dir, mut app) = app();
+        let project = project("demo");
+        app.handle_outcome(OpOutcome::Opened {
+            project: project.clone(),
+        });
+
+        app.handle_outcome(OpOutcome::SiteMapNodes {
+            project_id: project.id,
+            rows: vec![rustsec_common::SiteMapNode {
+                scheme: "https".into(),
+                host: "example.com".into(),
+                port: 443,
+                path: "/login".into(),
+                exchange_count: 3,
+                last_seen: Utc::now(),
+                last_status: Some(200),
+            }],
+        });
+        assert_eq!(app.target.nodes.len(), 1);
+        assert_eq!(app.target.nodes[0].exchange_count, 3);
+
+        let finding = rustsec_common::Finding {
+            id: rustsec_common::FindingId::generate(),
+            check_id: "missing-hsts".into(),
+            title: "Missing HSTS".into(),
+            severity: rustsec_common::Severity::Medium,
+            status: rustsec_common::FindingStatus::Open,
+            scheme: "https".into(),
+            host: "example.com".into(),
+            port: 443,
+            path: "/login".into(),
+            exchange_id: None,
+            evidence: "absent".into(),
+            created_at: Utc::now(),
+        };
+        app.handle_outcome(OpOutcome::Findings {
+            project_id: project.id,
+            rows: vec![finding.clone()],
+        });
+        assert_eq!(app.findings.rows.len(), 1);
+
+        let mut acked = finding.clone();
+        acked.status = rustsec_common::FindingStatus::Acknowledged;
+        app.handle_outcome(OpOutcome::FindingUpdated {
+            project_id: project.id,
+            finding: acked,
+        });
+        assert_eq!(
+            app.findings.rows[0].status,
+            rustsec_common::FindingStatus::Acknowledged
+        );
     }
 }
