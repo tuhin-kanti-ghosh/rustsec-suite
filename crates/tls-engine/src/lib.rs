@@ -7,6 +7,6 @@ mod authority;
 mod ca;
 mod error;
 
-pub use authority::InterceptionAuthority;
+pub use authority::{InterceptionAuthority, upstream_client_config};
 pub use ca::{CaMaterial, ca_status, certificate_pem, generate_ca, load_ca};
 pub use error::TlsError;

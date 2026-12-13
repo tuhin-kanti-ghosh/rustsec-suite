@@ -117,6 +117,12 @@ fn normalize_host_name(host: &str) -> String {
     rustsec_common::normalize_host(host)
 }
 
+/// Production upstream client configuration: OS native roots only, ALPN
+/// `http/1.1`. Shared by `InterceptionAuthority::new` and direct sends.
+pub fn upstream_client_config() -> Result<Arc<ClientConfig>, TlsError> {
+    build_client_config(&[])
+}
+
 fn build_client_config(
     extra_roots: &[CertificateDer<'static>],
 ) -> Result<Arc<ClientConfig>, TlsError> {
@@ -390,5 +396,21 @@ mod tests {
         let server_result = server.await;
         drop(client_stream);
         assert!(matches!(server_result, Ok(Ok(_))));
+    }
+
+    #[tokio::test]
+    async fn native_upstream_config_rejects_foreign_ca() {
+        let dir = private_tempdir();
+        let material = generate_ca(dir.path(), false).unwrap();
+        let origin = InterceptionAuthority::new(&material).unwrap();
+        let config = super::upstream_client_config().unwrap();
+        assert_eq!(config.alpn_protocols, vec![b"http/1.1".to_vec()]);
+        let (client_io, server_io) = duplex(64 * 1024);
+        let acceptor = TlsAcceptor::from(origin.server_config_for("127.0.0.1"));
+        let server = tokio::spawn(async move { acceptor.accept(server_io).await });
+        let connector = TlsConnector::from(config);
+        let name = ServerName::try_from("127.0.0.1".to_owned()).unwrap();
+        assert!(connector.connect(name, client_io).await.is_err());
+        let _ = server.await;
     }
 }
