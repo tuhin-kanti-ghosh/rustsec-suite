@@ -480,3 +480,54 @@ pub struct Note {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
+
+/// Direction of a WebSocket frame relative to the proxy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WsDirection {
+    Client,
+    Server,
+}
+
+impl WsDirection {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Client => "client",
+            Self::Server => "server",
+        }
+    }
+}
+
+impl std::str::FromStr for WsDirection {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "client" => Ok(Self::Client),
+            "server" => Ok(Self::Server),
+            other => Err(format!("invalid ws direction {other:?}")),
+        }
+    }
+}
+
+/// Frame metadata to persist after relaying one frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewWsFrame {
+    pub exchange_id: RequestId,
+    pub direction: WsDirection,
+    pub opcode: u8,
+    pub payload_len: u64,
+    pub masked: bool,
+    pub fin: bool,
+}
+
+/// One recorded WebSocket frame (metadata only; payloads are never stored).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WsFrameSummary {
+    pub direction: WsDirection,
+    pub opcode: u8,
+    pub payload_len: u64,
+    pub masked: bool,
+    pub fin: bool,
+    pub created_at: DateTime<Utc>,
+}

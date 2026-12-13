@@ -9,6 +9,7 @@ mod pool;
 mod project;
 mod scanner_store;
 mod time;
+mod ws_frames;
 
 pub use error::StorageError;
 pub use global::GlobalStore;
