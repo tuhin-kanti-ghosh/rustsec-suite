@@ -16,4 +16,5 @@ pub use error::ProxyError;
 pub use intruder::{
     IntruderHandle, IntruderRunStatus, IntruderSpec, MARKER, MAX_PAYLOADS, template_has_marker,
 };
+pub use scanner::analyze_exchange;
 pub use server::{ProxyCounters, ProxyHandle, ProxySettings};
