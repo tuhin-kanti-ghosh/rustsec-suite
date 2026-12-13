@@ -7,9 +7,10 @@ use std::{
 
 use chrono::Utc;
 use rustsec_common::{
-    BodyRef, CaInfo, CapturedExchange, DirectRequest, ExchangeDetail, ExchangeSummary,
-    HistoryFilter, NewProject, ProjectId, ProjectSummary, ProxyMetrics, ProxyState, RequestId,
-    ScopeKind, ScopePolicy, ScopeRule, ScopeSpec, create_private_dir, ensure_private_dir,
+    BodyRef, CaInfo, CapturedExchange, DirectRequest, ExchangeDetail, ExchangeSummary, Finding,
+    FindingId, FindingStatus, HistoryFilter, NewProject, ProjectId, ProjectSummary, ProxyMetrics,
+    ProxyState, RequestId, ScanMode, ScanRun, ScanRunId, ScopeKind, ScopePolicy, ScopeRule,
+    ScopeSpec, Severity, SiteMapNode, create_private_dir, ensure_private_dir,
     normalize_description, normalize_project_name, slugify,
 };
 use rustsec_configuration::{AppConfig, AppPaths};
@@ -517,6 +518,123 @@ impl SuiteCore {
     ) -> Result<Vec<rustsec_common::IntruderResultSummary>, CoreError> {
         let store = self.active_store(project_id)?;
         Ok(store.list_intruder_results(run_id).await?)
+    }
+
+    pub async fn site_map(&self, project_id: ProjectId) -> Result<Vec<SiteMapNode>, CoreError> {
+        let store = self.active_store(project_id)?;
+        let summaries = store
+            .list_exchanges(&HistoryFilter::default(), 5000, 0)
+            .await?;
+        let mut grouped: std::collections::BTreeMap<(String, String, u16, String), SiteMapNode> =
+            std::collections::BTreeMap::new();
+        for summary in summaries {
+            let path = summary
+                .target
+                .split('?')
+                .next()
+                .unwrap_or(&summary.target)
+                .to_owned();
+            let key = (
+                summary.scheme.clone(),
+                summary.host.clone(),
+                summary.port,
+                path.clone(),
+            );
+            let node = grouped.entry(key).or_insert_with(|| SiteMapNode {
+                scheme: summary.scheme.clone(),
+                host: summary.host.clone(),
+                port: summary.port,
+                path: path.clone(),
+                exchange_count: 0,
+                last_seen: summary.started_at,
+                last_status: summary.status,
+            });
+            node.exchange_count += 1;
+            if summary.started_at > node.last_seen {
+                node.last_seen = summary.started_at;
+                node.last_status = summary.status;
+            }
+        }
+        Ok(grouped.into_values().collect())
+    }
+
+    pub async fn start_passive_scan(
+        &self,
+        project_id: ProjectId,
+    ) -> Result<(ScanRunId, u32, u32), CoreError> {
+        let store = self.active_store(project_id)?;
+        let run_id = ScanRunId::generate();
+        let run = ScanRun {
+            id: run_id,
+            started_at: Utc::now(),
+            mode: ScanMode::Passive,
+        };
+        store.insert_scan_run(&run).await?;
+        let summaries = store
+            .list_exchanges(&HistoryFilter::default(), 5000, 0)
+            .await?;
+        let mut seen: std::collections::HashSet<(String, String, u16, String)> =
+            std::collections::HashSet::new();
+        let mut latest_ids = Vec::new();
+        for summary in &summaries {
+            let path = summary
+                .target
+                .split('?')
+                .next()
+                .unwrap_or(&summary.target)
+                .to_owned();
+            let key = (
+                summary.scheme.clone(),
+                summary.host.clone(),
+                summary.port,
+                path,
+            );
+            if seen.insert(key) {
+                latest_ids.push(summary.id);
+                if latest_ids.len() >= 1000 {
+                    break;
+                }
+            }
+        }
+        let mut checked = 0u32;
+        let mut created = 0u32;
+        for id in latest_ids {
+            if let Some(exchange) = store.exchange(id).await? {
+                checked += 1;
+                for finding in rustsec_proxy::analyze_exchange(&exchange) {
+                    if store.insert_finding(&finding).await? {
+                        created += 1;
+                    }
+                }
+            }
+        }
+        store
+            .finish_scan_run(run_id, "complete", checked, created, None)
+            .await?;
+        Ok((run_id, created, checked))
+    }
+
+    pub async fn list_findings(
+        &self,
+        project_id: ProjectId,
+        severity: Option<Severity>,
+        status: Option<FindingStatus>,
+    ) -> Result<Vec<Finding>, CoreError> {
+        let store = self.active_store(project_id)?;
+        Ok(store.list_findings(severity, status).await?)
+    }
+
+    pub async fn set_finding_status(
+        &self,
+        project_id: ProjectId,
+        finding_id: FindingId,
+        status: FindingStatus,
+    ) -> Result<Finding, CoreError> {
+        let store = self.active_store(project_id)?;
+        store
+            .set_finding_status(finding_id, status)
+            .await?
+            .ok_or_else(|| CoreError::InvalidRequest("finding not found".into()))
     }
 
     pub fn stop_proxy(&self) -> Option<ProjectId> {

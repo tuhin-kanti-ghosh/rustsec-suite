@@ -726,6 +726,12 @@ impl SuiteApp {
             OpOutcome::IntruderResults { rows, .. } => {
                 self.intruder.rows = rows;
             }
+            OpOutcome::SiteMapNodes { .. }
+            | OpOutcome::ScanComplete { .. }
+            | OpOutcome::ScanStarted { .. }
+            | OpOutcome::ScanStatus { .. }
+            | OpOutcome::Findings { .. }
+            | OpOutcome::FindingUpdated { .. } => {}
             OpOutcome::RepeaterSent { exchange, .. } => {
                 self.repeater.result = Some(exchange);
                 self.set_success("Repeater request sent");

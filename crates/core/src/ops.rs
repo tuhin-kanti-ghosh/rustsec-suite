@@ -7,9 +7,10 @@ use std::{
 use std::net::SocketAddr;
 
 use rustsec_common::{
-    CaInfo, CapturedExchange, DirectRequest, ExchangeDetail, ExchangeSummary, HistoryFilter,
-    IntruderResultSummary, IntruderRunId, NewProject, ProjectId, ProjectSummary, ProxyMetrics,
-    ProxyState, RequestId, ScopeKind, ScopeRule, ScopeRuleId,
+    CaInfo, CapturedExchange, DirectRequest, ExchangeDetail, ExchangeSummary, Finding, FindingId,
+    FindingStatus, HistoryFilter, IntruderResultSummary, IntruderRunId, NewProject, ProjectId,
+    ProjectSummary, ProxyMetrics, ProxyState, RequestId, ScanMode, ScanRunId, ScanRunStatus,
+    ScopeKind, ScopeRule, ScopeRuleId, Severity, SiteMapNode,
 };
 use rustsec_configuration::{AppConfig, AppPaths};
 use rustsec_event_system::EventBus;
@@ -92,6 +93,25 @@ pub enum OpRequest {
     ListIntruderResults {
         project_id: ProjectId,
         run_id: IntruderRunId,
+    },
+    SiteMap {
+        project_id: ProjectId,
+    },
+    StartScan {
+        project_id: ProjectId,
+        mode: ScanMode,
+    },
+    ScanStatus,
+    CancelScan,
+    ListFindings {
+        project_id: ProjectId,
+        severity: Option<Severity>,
+        status: Option<FindingStatus>,
+    },
+    SetFindingStatus {
+        project_id: ProjectId,
+        finding_id: FindingId,
+        status: FindingStatus,
     },
 }
 
@@ -187,6 +207,31 @@ pub enum OpOutcome {
         project_id: ProjectId,
         run_id: IntruderRunId,
         rows: Vec<IntruderResultSummary>,
+    },
+    SiteMapNodes {
+        project_id: ProjectId,
+        rows: Vec<SiteMapNode>,
+    },
+    ScanComplete {
+        project_id: ProjectId,
+        run_id: ScanRunId,
+        findings_created: u32,
+        targets_checked: u32,
+    },
+    ScanStarted {
+        project_id: ProjectId,
+        run_id: ScanRunId,
+    },
+    ScanStatus {
+        status: Option<ScanRunStatus>,
+    },
+    Findings {
+        project_id: ProjectId,
+        rows: Vec<Finding>,
+    },
+    FindingUpdated {
+        project_id: ProjectId,
+        finding: Finding,
     },
     Failed {
         message: String,
@@ -485,6 +530,48 @@ async fn handle_network(core: &SuiteCore, request: OpRequest) -> OpOutcome {
                 Err(error) => failed(&error),
             }
         }
+        OpRequest::SiteMap { project_id } => match core.site_map(project_id).await {
+            Ok(rows) => OpOutcome::SiteMapNodes { project_id, rows },
+            Err(error) => failed(&error),
+        },
+        OpRequest::StartScan { project_id, mode } => match mode {
+            ScanMode::Passive => match core.start_passive_scan(project_id).await {
+                Ok((run_id, findings_created, targets_checked)) => OpOutcome::ScanComplete {
+                    project_id,
+                    run_id,
+                    findings_created,
+                    targets_checked,
+                },
+                Err(error) => failed(&error),
+            },
+            ScanMode::Active => failed(&CoreError::InvalidRequest(
+                "active scan engine is not available yet".into(),
+            )),
+        },
+        OpRequest::ScanStatus => OpOutcome::ScanStatus { status: None },
+        OpRequest::CancelScan => OpOutcome::ScanStatus { status: None },
+        OpRequest::ListFindings {
+            project_id,
+            severity,
+            status,
+        } => match core.list_findings(project_id, severity, status).await {
+            Ok(rows) => OpOutcome::Findings { project_id, rows },
+            Err(error) => failed(&error),
+        },
+        OpRequest::SetFindingStatus {
+            project_id,
+            finding_id,
+            status,
+        } => match core
+            .set_finding_status(project_id, finding_id, status)
+            .await
+        {
+            Ok(finding) => OpOutcome::FindingUpdated {
+                project_id,
+                finding,
+            },
+            Err(error) => failed(&error),
+        },
         _ => OpOutcome::Failed {
             message: "unhandled operation".into(),
         },
