@@ -1,8 +1,32 @@
 # RustSec Suite — Architecture Overview
 
-Status: Phase 1 implemented. This document describes the target architecture and the
-decisions that Phase 1 fixes. Features described for later phases are explicitly marked
-as designed, not implemented.
+Status: Phase 2 implemented (proxy, scope, history, CONNECT). This document describes
+the target architecture and the decisions Phases 1-2 fix. Features described for later
+phases are explicitly marked as designed, not implemented.
+
+Phase 2 implementation notes:
+
+- `rustsec-proxy` may depend on `rustsec-storage` and `rustsec-event-system`
+  (infrastructure below `core`); the graph remains one-way:
+  `app -> app-ui -> core -> proxy -> {storage, events} -> common`.
+- The proxy runs on its own thread/current-thread runtime with its own project pool and
+  a bounded writer (64 messages). Capture memory is bounded by 16 slot permits carried
+  with queued exchanges (worst case about 16 x 2 x capture cap). A full queue or slot
+  set applies backpressure; a failed insert increments `storage_errors`, emits
+  `ProxyWarning`, and drops only that exchange.
+- Shutdown contract: stop accepting, cancel tasks to finalize partial rows with
+  `proxy stopped`, 2 s grace, abort stragglers with a warning, 2 s writer drain, then
+  `ProxyStopped`. `ProxyHandle::drop` provides the same path on window close.
+- Timeouts: `connection_timeout_secs` bounds DNS plus connect across all candidate
+  addresses; `request_timeout_secs` is a total head-read deadline and a per-I/O idle
+  timeout for body relay; CONNECT tunnels are exempt.
+- Evidence provenance: generated responses and CONNECT leave `response_head` NULL
+  (a cleanly finished CONNECT records status 200); malformed origin heads retain their
+  partial raw bytes. `scope_status` is `in_scope`/`out_of_scope`/`unknown`; private
+  blocks are `in_scope` with a target-policy error, and `unknown` means no scope
+  decision was reached.
+- Schema: migrations `0002_proxy.sql` (metadata flag, `scope_rules`) and
+  `0003_history.sql` (`http_exchanges`, `http_bodies`) extend the Phase 1 project DB.
 
 ## 1. Product boundary
 
@@ -214,7 +238,9 @@ timeout.
   is true; the UI does not expose that toggle in Phase 1.
 - Project directories are unique (`<slug>-<uuid8>`) and private; project names cannot
   escape the projects root.
-- Errors include context; secrets are never logged by Phase 1 code.
+- Errors include context; secrets are never logged by Phase 1-2 code. The proxy logs
+  at most host/status/reason category - never header values or body content. Captured
+  data itself is stored complete and plaintext in the project database.
 - Plugins and the CA do not exist yet, so there is no host escape surface to sandbox today.
 - The app is offline; the only file access is configuration, logs, and project storage.
 

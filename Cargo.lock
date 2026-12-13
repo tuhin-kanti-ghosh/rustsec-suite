@@ -3296,6 +3296,7 @@ dependencies = [
  "rustsec-common",
  "rustsec-configuration",
  "rustsec-event-system",
+ "rustsec-proxy",
  "rustsec-storage",
  "tempfile",
  "thiserror 2.0.21",

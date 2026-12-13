@@ -1,6 +1,6 @@
 # Dependencies and Upgrade Policy
 
-Phase 1 keeps the dependency surface small and deliberately avoids a web runtime. The UI is
+Phases 1-2 keep the dependency surface small and deliberately avoid a web runtime. The UI is
 native egui; the core is Rust end to end. Versions are pinned in the workspace manifest and
 locked in `Cargo.lock`.
 
@@ -9,7 +9,7 @@ locked in `Cargo.lock`.
 | Dependency | Version | Why it exists in Phase 1 |
 | --- | --- | --- |
 | `eframe` / `egui` | 0.38 | Native window, renderer, input, and immediate-mode widgets without an embedded web view. MSRV 1.95. |
-| `tokio` | 1.54 | Current-thread runtime for the core worker and the bounded broadcast event bus. Enabled features: `rt`, `macros`, `sync`, `time` only. |
+| `tokio` | 1.54 | Current-thread runtimes for the core worker, event bus, and proxy thread. Enabled features: `rt`, `macros`, `sync`, `time`, `net`, `io-util`. |
 | `sqlx` | 0.9.1 | Async SQLite access with embedded migrations. `sqlite-bundled` keeps the build independent of a system SQLite. Runtime queries are used; compile-time database macros are not. |
 | `serde` / `toml` | 1.0.230 / 1.2.3 | Typed, human-editable configuration with `deny_unknown_fields`. |
 | `tracing` / `tracing-subscriber` / `tracing-appender` | 0.1.44 / 0.3.23 / 0.2.5 | Structured logs to one private append-only file with level filtering. |
@@ -19,11 +19,16 @@ locked in `Cargo.lock`.
 | `anyhow` | 1.0.105 | Error context in the binary and startup path. |
 | `directories` | 6.0.0 | Platform configuration and data directories. |
 | `tempfile` | 3.27 | Test-only temporary directories. |
+| `httparse` | 1.10 | Phase 2: HTTP head tokenization only; all framing validation is owned by the proxy crate. |
+| `http` | 1.x | Phase 2: URI parsing and status reason phrases in the proxy crate. |
+| `sha2` | 0.10 | Phase 2: SHA-256 digests of captured bodies in the proxy crate. |
 
 ## Deliberate omissions
 
-- No web framework, no embedded browser, and no JavaScript runtime in Phase 1.
-- No TLS, HTTP parsing, or proxy crate until the phase that implements them.
+- No web framework, no embedded browser, and no JavaScript runtime.
+- No TLS stack in Phase 2: `CONNECT` tunnels are opaque and there is no interception.
+  HTTP parsing is the hand-rolled engine in `rustsec-proxy` on `httparse` tokens; no
+  HTTP server/client framework is used.
 - No database ORM; SQLx with explicit SQL and manual row mapping keeps migrations and error
   behavior visible.
 - No plugin runtime or scripting engine.

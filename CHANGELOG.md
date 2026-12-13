@@ -4,6 +4,33 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic
 versioning.
 
+## [0.2.0] - 2026-12-14
+
+### Added
+
+- Scope-enforced HTTP/1.1 forward proxy (`rustsec-proxy`): strict head parsing and
+  framing validation, streamed body relay with capped capture, generated error
+  responses, and opaque `CONNECT` tunnels recorded as metadata.
+- Per-project scope rules (exact host, `*.` wildcard, optional port, CIDR) with
+  resolved-address private-target policy; empty includes deny all and excludes win.
+- Per-project captured history: raw heads, decoded bodies, timings, scope decisions,
+  evidence provenance (generated responses have no origin head; malformed origin
+  heads retain their partial bytes), retention purge on project open, and manual
+  clearing.
+- Proxy card on the project screen (state, counters, start/stop), HTTP history and
+  exchange detail screens with sensitive-header masking, and a scope screen whose
+  changes apply immediately, including to a running proxy.
+- Bounded capture memory (16 slots, 64-message writer queue), storage failures that
+  surface as warnings instead of stopping the listener, and a bounded shutdown drain
+  used by stop, project switch/close, and window close.
+
+### Security
+
+- Proxy binds loopback by default; resolved private/loopback/link-local targets are
+  blocked unless the project opts in; all DNS answers are checked before connecting.
+- `CONNECT` payload is never inspected or stored; no TLS interception or certificate
+  verification bypass exists in this phase.
+
 ## [0.1.0] - 2026-12-13
 
 ### Added

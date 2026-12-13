@@ -199,3 +199,83 @@ async fn project_files_are_private() {
         0o600
     );
 }
+
+fn exchange_fixture_dated(started_at: chrono::DateTime<Utc>) -> rustsec_common::CapturedExchange {
+    use rustsec_common::{
+        BodyRef, CapturedExchange, CapturedRequest, CapturedResponse, ExchangeTiming, HttpVersion,
+        RequestId, ScopeStatus, TrafficSource,
+    };
+    let empty = || BodyRef {
+        captured: Vec::new(),
+        observed_len: 0,
+        truncated: false,
+        sha256: [0; 32],
+    };
+    CapturedExchange {
+        id: RequestId::generate(),
+        started_at,
+        source: TrafficSource::Proxy,
+        scope: ScopeStatus::InScope,
+        scheme: "http".into(),
+        host: "example.com".into(),
+        port: 80,
+        request: CapturedRequest {
+            raw_head: b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n".to_vec(),
+            method: "GET".into(),
+            target: "/".into(),
+            version: HttpVersion::Http11,
+            headers: Vec::new(),
+            body: empty(),
+        },
+        response: Some(CapturedResponse {
+            raw_head: b"HTTP/1.1 200 OK\r\n\r\n".to_vec(),
+            status: Some(200),
+            version: Some(HttpVersion::Http11),
+            headers: Vec::new(),
+            body: empty(),
+        }),
+        timing: ExchangeTiming {
+            duration: std::time::Duration::from_millis(1),
+            connect: None,
+            ttfb: None,
+        },
+        bytes_sent: 0,
+        bytes_received: 0,
+        error: None,
+    }
+}
+
+#[tokio::test]
+async fn opening_a_project_purges_expired_history() {
+    use rustsec_common::HistoryFilter;
+
+    let env = TestEnv::new();
+    let core = env.core().await;
+    let project = core
+        .create_project(NewProject {
+            name: "retention".into(),
+            description: String::new(),
+        })
+        .await
+        .unwrap();
+    let store = ProjectStore::open(&project.path).await.unwrap();
+    store
+        .insert_exchange(&exchange_fixture_dated(
+            Utc::now() - chrono::Duration::days(31),
+        ))
+        .await
+        .unwrap();
+    store
+        .insert_exchange(&exchange_fixture_dated(Utc::now()))
+        .await
+        .unwrap();
+    store.close().await;
+    core.open_project(project.id).await.unwrap();
+    let store = ProjectStore::open(&project.path).await.unwrap();
+    let rows = store
+        .list_exchanges(&HistoryFilter::default(), 10, 0)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    store.close().await;
+}

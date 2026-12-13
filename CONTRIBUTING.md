@@ -2,9 +2,11 @@
 
 ## Phase boundaries
 
-Phase 1 is complete when the foundation builds, the gate passes, and the desktop shell
-manages projects without fake controls. Do not add placeholder crates, mock traffic, dead
-buttons, or unfinished screens. New phases arrive with their own plan and tests.
+Each phase is complete when it builds, the gate passes, and the desktop shell exposes
+only working controls. Do not add placeholder crates, mock traffic, dead buttons, or
+unfinished screens. New phases arrive with their own plan and tests. Phase 2 added the
+scope-enforced HTTP proxy, captured history, and CONNECT tunnels; TLS interception is a
+later phase and must never bypass certificate verification.
 
 ## Setup
 
@@ -46,7 +48,10 @@ comment that explains why the alternative is worse, and keep it as narrow as pos
 
 - Non-trivial logic needs at least one test: branches, loops, parsers, persistence,
   permissions, money or security decisions.
-- Lifecycle changes extend `crates/core/tests/lifecycle.rs`.
+- Lifecycle changes extend `crates/core/tests/lifecycle.rs`; proxy/core-op changes extend
+  `crates/core/tests/proxy_ops.rs` and `history_ops.rs`.
+- Proxy parser, framing, forwarding, and scope changes extend `crates/proxy-engine`
+  unit tests and its raw-TCP integration suites with a local origin.
 - Worker protocol changes extend `crates/core/tests/ops.rs`.
 - Schema changes add a new migration; never edit an applied migration.
 - UI state transitions extend the tests in `crates/app-ui/src/app.rs`.

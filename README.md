@@ -2,12 +2,13 @@
 
 A local, offline-first web application security workbench written in Rust.
 
-**Status: Phase 1.** The desktop shell, project management, configuration, logging,
-SQLite storage, and the typed event system are implemented. The intercepting proxy, HTTP
-history, TLS workflow, scanner, intruder, and reporting are **not implemented**. No UI
+**Status: Phase 2.** The desktop shell, project management, configuration, logging,
+SQLite storage, and the typed event system from Phase 1 are joined by a scope-enforced
+HTTP/1.1 forward proxy with captured history and opaque CONNECT tunnels. TLS
+interception, the scanner, intruder, and reporting are **not implemented**. No UI
 control pretends otherwise.
 
-## Phase 1 features
+## Features (Phases 1-2)
 
 - Native desktop application (eframe/egui 0.38) with a dark instrument-panel theme and a
   light option.
@@ -23,13 +24,33 @@ control pretends otherwise.
 - `--headless-check` verifies configuration, storage, and core initialization without a
   window.
 - Clean shutdown: dropping the UI closes the command channel and joins the core worker.
+- Forward proxy (loopback by default): strict HTTP/1.1 parsing, one plaintext exchange
+  per client connection, streamed bodies with capped capture, and generated errors
+  (400/403/501/502/504/505) that never overwrite origin evidence.
+- Scope enforcement per project: include/exclude host, wildcard, port, and CIDR rules,
+  plus a resolved-address policy that blocks loopback/private/link-local targets unless
+  the project opts in. Changes apply to the running proxy without a restart.
+- Captured history per project: raw request/response heads, decoded bodies (capped at
+  `storage.max_body_bytes`), timings, and the scope decision. Generated responses keep
+  a NULL response head; malformed origin heads keep their partial bytes.
+- `CONNECT` tunnels are relayed opaquely and recorded as metadata only. Sensitive
+  header values are masked in the detail view until explicitly revealed.
 
 ## Deliberately not implemented
 
-Proxy listener, HTTP request/response capture, TLS interception or CA management, scope
-enforcement, scanner, intruder, WebSocket tooling, plugins, and report generation. The
-configuration model has proxy fields ready for testing, but no listener is ever started in
-Phase 1.
+TLS interception or CA management, request editing/replay, WebSocket forwarding, client
+keep-alive (one exchange per connection), scanner, intruder, plugins, and report
+generation. HTTPS traffic is carried only as an opaque `CONNECT` tunnel in Phase 2.
+
+## Using the proxy
+
+1. Open a project, add include rules on the Scope screen (for example `127.0.0.1:9000`
+   for a local lab, with "allow private targets" enabled).
+2. Start the proxy on the project screen (default `127.0.0.1:8080`).
+3. Point a tool at it, for example:
+   `curl -x http://127.0.0.1:8080 http://127.0.0.1:9000/`
+4. Review or clear the capture on the HTTP history screen. Stopping the proxy, closing
+   the project, switching projects, or closing the window shuts it down cleanly.
 
 ## Requirements
 
@@ -78,23 +99,26 @@ cargo run -p rustsec-app
 
 On Unix, application directories are created with mode 0700 and configuration, database,
 and log files are set to 0600. An existing group/world-accessible directory is rejected
-rather than silently chmodded. The Phase 1 log is append-only; rotate it externally if you
-need retention limits.
+rather than silently chmodded. The log is append-only; rotate it externally if you
+need retention limits. Captured exchanges are purged on project open after
+`storage.retention_days` (default 30) and can be cleared manually from history.
 
 ## Workspace
 
 | Crate | Responsibility |
 | --- | --- |
-| `crates/common` | typed project IDs, name validation/slugging, private filesystem helpers |
+| `crates/common` | typed project IDs, capture/scope/proxy domain types, private filesystem helpers |
 | `crates/event-system` | `AppEvent`, bounded broadcast `EventBus`, UI subscription wrapper |
 | `crates/configuration` | `AppConfig`, `AppPaths`, TOML load/save/validation |
-| `crates/storage-engine` | SQLite pools, embedded migrations, registry and project stores |
-| `crates/core` | project lifecycle, `SuiteCore`, `CoreOps` worker bridge |
-| `crates/app-ui` | egui theme, launcher, project overview, settings, dialogs, status bar |
+| `crates/storage-engine` | SQLite pools, embedded migrations, registry, project, scope, and history stores |
+| `crates/proxy-engine` | scope-enforced HTTP/1.1 forward proxy, CONNECT tunnels, capture writer |
+| `crates/core` | project lifecycle, `SuiteCore`, proxy control, `CoreOps` worker bridge |
+| `crates/app-ui` | egui theme, launcher, project overview, proxy card, history/detail/scope screens, settings |
 | `crates/app` | binary entry point, logging, composition root, headless check |
 
-Dependency direction is one-way: `app -> app-ui -> core -> storage -> common`, with
-`core` also consuming `configuration` and `event-system`. The UI does not depend on SQLite.
+Dependency direction is one-way: `app -> app-ui -> core -> proxy -> {storage, events} ->
+common`, with `core` also consuming `configuration`, `storage`, and `event-system`
+directly. The UI does not depend on SQLite or sockets.
 
 ## Development gate
 
@@ -110,8 +134,8 @@ CI additionally runs `cargo-deny` and `cargo-audit`.
 ## Security and scope
 
 RustSec Suite is for authorized testing only. Use it against systems you own or have
-written permission to test. The application is offline in Phase 1: it makes no telemetry or
-cloud calls and starts no network listener. See [SECURITY.md](SECURITY.md) for the threat
+written permission to test. The application makes no telemetry or cloud calls. Its only
+listener is the user-started proxy, loopback by default. See [SECURITY.md](SECURITY.md) for the threat
 model and reporting process.
 
 ## Documentation

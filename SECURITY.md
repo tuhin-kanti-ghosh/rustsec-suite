@@ -5,6 +5,7 @@
 | Version | Status |
 | --- | --- |
 | `0.1.x` (Phase 1) | Supported for security reports |
+| `0.2.x` (Phase 2) | Supported for security reports |
 
 ## Reporting a vulnerability
 
@@ -13,16 +14,27 @@ reporting on the repository when it is available, or contact the maintainer priv
 through the repository profile. Include the affected version, reproduction steps, and the
 impact you believe is possible.
 
-## Phase 1 posture
+## Phase 2 posture
 
-Phase 1 is a local desktop foundation, not a proxy yet.
+The Phase 1 desktop foundation now includes a user-started forward proxy.
 
-- No listener is bound and no target traffic is generated. Proxy settings are validated
-  configuration only.
-- Non-loopback listen addresses are rejected unless `security.allow_remote_bind = true`.
-  That flag is not exposed in the UI in Phase 1.
-- The application makes no network requests, contains no telemetry, and has no cloud
-  dependency.
+- The proxy is off until the user starts it for the open project. It binds loopback by
+  default; non-loopback addresses require `security.allow_remote_bind = true` in
+  configuration (not exposed in the UI).
+- Every request is checked against the project scope (include/exclude rules) and a
+  resolved-address policy. Empty include lists deny everything. Private, loopback,
+  link-local, broadcast, multicast, and unspecified resolved addresses are blocked
+  unless the project explicitly opts in. All resolved addresses are checked, and the
+  proxy connects only to the checked addresses.
+- Captured requests and responses are stored unencrypted in the project database
+  (filesystem permissions only). Treat project directories as sensitive: they contain
+  full headers and bodies, including credentials. Header values are masked in the UI
+  detail view by default, but the stored bytes are complete.
+- `CONNECT` tunnels are opaque: payload bytes are relayed but never inspected, stored,
+  or decrypted. Upstream TLS verification is performed by the client through the
+  tunnel, never bypassed by the proxy. There is no TLS interception in Phase 2.
+- The application makes no telemetry or cloud calls. Outbound connections exist only
+  for proxied requests the user/clients initiate.
 - Project directories are created with 0700 permissions on Unix; configuration, database,
   and log files are set to 0600. Existing group/world-accessible directories are rejected
   instead of silently chmodded.
@@ -41,9 +53,14 @@ Phase 1 is a local desktop foundation, not a proxy yet.
 - The log file is append-only and has no built-in rotation; rotate it externally.
 - SQLite WAL and shared-memory sidecar files are created by SQLite with the same 0600 mode
   on Unix; the containing directory remains 0700.
-- TLS interception, CA key protection, scope enforcement, request smuggling defenses,
-  sandboxing, and the HTTP parser are future-phase work. Do not treat Phase 1 as a network
-  security boundary.
+- TLS interception and CA key protection are future phases. The hand-rolled HTTP parser
+  is deliberately strict (ambiguous framing, obs-fold, duplicate Host/Content-Length,
+  and host/authority mismatches are rejected), but it is new code: treat captured
+  evidence from hostile origins accordingly.
+- One plaintext exchange per client connection (`Connection: close` both ways); client
+  keep-alive and upgrades are refused. Capture memory is bounded by 16 exchange slots
+  with backpressure, a 64-message writer queue, and per-timeout handling documented in
+  the architecture overview.
 
 ## Scope and authorization
 
