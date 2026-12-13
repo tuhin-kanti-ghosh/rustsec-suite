@@ -7,8 +7,12 @@ mod client;
 mod error;
 mod forward;
 mod http;
+mod intruder;
 mod server;
 
 pub use client::{DirectSettings, send_direct};
 pub use error::ProxyError;
+pub use intruder::{
+    IntruderHandle, IntruderRunStatus, IntruderSpec, MARKER, MAX_PAYLOADS, template_has_marker,
+};
 pub use server::{ProxyCounters, ProxyHandle, ProxySettings};
