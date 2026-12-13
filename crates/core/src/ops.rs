@@ -327,6 +327,7 @@ async fn handle(core: &SuiteCore, request: OpRequest) -> OpOutcome {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 async fn handle_network(core: &SuiteCore, request: OpRequest) -> OpOutcome {
     match request {
         OpRequest::StartProxy { project_id } => match core.start_proxy(project_id).await {
