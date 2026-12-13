@@ -7,14 +7,16 @@ use std::{
 
 use chrono::Utc;
 use rustsec_common::{
-    BodyRef, ExchangeDetail, ExchangeSummary, HistoryFilter, NewProject, ProjectId, ProjectSummary,
-    ProxyMetrics, ProxyState, RequestId, ScopeKind, ScopePolicy, ScopeRule, ScopeSpec,
-    create_private_dir, ensure_private_dir, normalize_description, normalize_project_name, slugify,
+    BodyRef, CaInfo, ExchangeDetail, ExchangeSummary, HistoryFilter, NewProject, ProjectId,
+    ProjectSummary, ProxyMetrics, ProxyState, RequestId, ScopeKind, ScopePolicy, ScopeRule,
+    ScopeSpec, create_private_dir, ensure_private_dir, normalize_description,
+    normalize_project_name, slugify,
 };
 use rustsec_configuration::{AppConfig, AppPaths};
 use rustsec_event_system::{AppEvent, EventBus};
 use rustsec_proxy::{ProxyHandle, ProxySettings};
 use rustsec_storage::{GlobalStore, ProjectMetadata, ProjectStore};
+use rustsec_tls::InterceptionAuthority;
 
 use crate::CoreError;
 
@@ -36,6 +38,7 @@ struct RunningProxy {
     project_id: ProjectId,
     handle: ProxyHandle,
     policy: Arc<RwLock<ScopePolicy>>,
+    tls: Arc<RwLock<Option<Arc<InterceptionAuthority>>>>,
 }
 
 /// Owns the project registry and the in-memory configuration. All methods are
@@ -270,6 +273,63 @@ impl SuiteCore {
             .ok_or(CoreError::ProjectNotOpen)
     }
 
+    pub fn ca_status(&self) -> Result<(Option<CaInfo>, bool, Option<String>), CoreError> {
+        let enabled = self.config().security.tls_interception_enabled;
+        match rustsec_tls::ca_status(self.paths.data_dir())
+            .map_err(|error| ca_error("failed to read local CA status", &error))?
+        {
+            None => Ok((None, enabled, None)),
+            Some(info) => {
+                let material = rustsec_tls::load_ca(self.paths.data_dir())
+                    .map_err(|error| ca_error("failed to load local CA", &error))?;
+                Ok((
+                    Some(info),
+                    enabled,
+                    Some(rustsec_tls::certificate_pem(&material)),
+                ))
+            }
+        }
+    }
+
+    pub fn generate_ca(&self, replace: bool) -> Result<CaInfo, CoreError> {
+        let material = rustsec_tls::generate_ca(self.paths.data_dir(), replace)
+            .map_err(|error| ca_error("failed to generate local CA", &error))?;
+        if self.config().security.tls_interception_enabled {
+            let authority = InterceptionAuthority::new(&material)
+                .map_err(|error| ca_error("failed to build TLS interception authority", &error))?;
+            self.swap_live_tls(Some(Arc::new(authority)));
+        }
+        Ok(material.info().clone())
+    }
+
+    pub fn set_tls_interception(&self, enabled: bool) -> Result<(), CoreError> {
+        let authority = if enabled {
+            let material = rustsec_tls::load_ca(self.paths.data_dir()).map_err(|error| {
+                ca_error(
+                    "cannot enable TLS interception without a generated local CA",
+                    &error,
+                )
+            })?;
+            Some(Arc::new(InterceptionAuthority::new(&material).map_err(
+                |error| ca_error("failed to build TLS interception authority", &error),
+            )?))
+        } else {
+            None
+        };
+        let mut config = self.config();
+        config.security.tls_interception_enabled = enabled;
+        self.save_config(config)?;
+        self.swap_live_tls(authority);
+        Ok(())
+    }
+
+    fn swap_live_tls(&self, authority: Option<Arc<InterceptionAuthority>>) {
+        let guard = self.proxy.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(running) = guard.as_ref() {
+            *running.tls.write().unwrap_or_else(PoisonError::into_inner) = authority;
+        }
+    }
+
     pub async fn start_proxy(&self, project_id: ProjectId) -> Result<SocketAddr, CoreError> {
         let summary = self.active_summary(project_id)?;
         {
@@ -288,6 +348,21 @@ impl SuiteCore {
             allow_private_targets,
         }));
         let config = self.config();
+        let tls_slot: Arc<RwLock<Option<Arc<InterceptionAuthority>>>> =
+            Arc::new(RwLock::new(if config.security.tls_interception_enabled {
+                let material = rustsec_tls::load_ca(self.paths.data_dir()).map_err(|error| {
+                    ca_error(
+                        "TLS interception is enabled but the local CA is not available",
+                        &error,
+                    )
+                })?;
+                let authority = InterceptionAuthority::new(&material).map_err(|error| {
+                    ca_error("failed to build the TLS interception authority", &error)
+                })?;
+                Some(Arc::new(authority))
+            } else {
+                None
+            }));
         let settings = ProxySettings {
             listen: SocketAddr::new(config.proxy.listen_host, config.proxy.listen_port),
             max_connections: config.proxy.max_connections,
@@ -309,6 +384,7 @@ impl SuiteCore {
             project_id,
             handle,
             policy,
+            tls: tls_slot,
         });
         Ok(addr)
     }
@@ -467,4 +543,10 @@ fn cap_body(body: &mut BodyRef) -> bool {
     } else {
         false
     }
+}
+
+fn ca_error(context: &str, error: &rustsec_tls::TlsError) -> CoreError {
+    CoreError::Proxy(rustsec_proxy::ProxyError::Runtime(format!(
+        "{context}: {error}"
+    )))
 }

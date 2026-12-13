@@ -3531,6 +3531,7 @@ dependencies = [
  "rustsec-event-system",
  "rustsec-proxy",
  "rustsec-storage",
+ "rustsec-tls",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

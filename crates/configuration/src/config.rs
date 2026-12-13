@@ -192,6 +192,7 @@ impl LogLevel {
 #[serde(default, deny_unknown_fields)]
 pub struct SecurityConfig {
     pub allow_remote_bind: bool,
+    pub tls_interception_enabled: bool,
 }
 
 #[derive(Debug, thiserror::Error)]

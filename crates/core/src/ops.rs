@@ -7,7 +7,7 @@ use std::{
 use std::net::SocketAddr;
 
 use rustsec_common::{
-    ExchangeDetail, ExchangeSummary, HistoryFilter, NewProject, ProjectId, ProjectSummary,
+    CaInfo, ExchangeDetail, ExchangeSummary, HistoryFilter, NewProject, ProjectId, ProjectSummary,
     ProxyMetrics, ProxyState, RequestId, ScopeKind, ScopeRule, ScopeRuleId,
 };
 use rustsec_configuration::{AppConfig, AppPaths};
@@ -69,6 +69,13 @@ pub enum OpRequest {
     },
     ClearHistory {
         project_id: ProjectId,
+    },
+    CaStatus,
+    GenerateCa {
+        replace: bool,
+    },
+    SetTlsInterception {
+        enabled: bool,
     },
 }
 
@@ -136,6 +143,17 @@ pub enum OpOutcome {
     HistoryCleared {
         project_id: ProjectId,
         removed: u64,
+    },
+    CaStatus {
+        info: Option<CaInfo>,
+        interception_enabled: bool,
+        certificate_pem: Option<String>,
+    },
+    CaGenerated {
+        info: CaInfo,
+    },
+    TlsInterceptionChanged {
+        enabled: bool,
     },
     Failed {
         message: String,
@@ -374,6 +392,22 @@ async fn handle_network(core: &SuiteCore, request: OpRequest) -> OpOutcome {
                 project_id,
                 removed,
             },
+            Err(error) => failed(&error),
+        },
+        OpRequest::CaStatus => match core.ca_status() {
+            Ok((info, interception_enabled, certificate_pem)) => OpOutcome::CaStatus {
+                info,
+                interception_enabled,
+                certificate_pem,
+            },
+            Err(error) => failed(&error),
+        },
+        OpRequest::GenerateCa { replace } => match core.generate_ca(replace) {
+            Ok(info) => OpOutcome::CaGenerated { info },
+            Err(error) => failed(&error),
+        },
+        OpRequest::SetTlsInterception { enabled } => match core.set_tls_interception(enabled) {
+            Ok(()) => OpOutcome::TlsInterceptionChanged { enabled },
             Err(error) => failed(&error),
         },
         _ => OpOutcome::Failed {
