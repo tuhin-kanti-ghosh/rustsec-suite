@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic
 versioning.
 
+## [0.8.0] - 2026-12-14
+
+### Added
+
+- WebSocket support in the proxy: scope-checked upgrade handshakes (101)
+  over plaintext or intercepted TLS, verbatim frame relay, and per-frame
+  metadata rows (`ws_frames`, migration 0007) browsable in exchange detail.
+  Non-WebSocket upgrades still receive 501.
+
 ## [0.7.0] - 2026-12-14
 
 ### Added

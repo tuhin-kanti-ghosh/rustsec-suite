@@ -11,6 +11,7 @@
 | `0.5.x` (Phase 5) | Supported for security reports |
 | `0.6.x` (Phase 6) | Supported for security reports |
 | `0.7.x` (Phase 7) | Supported for security reports |
+| `0.8.x` (Phase 8) | Supported for security reports |
 
 ## Reporting a vulnerability
 
@@ -65,6 +66,12 @@ private atomic writer). They contain findings evidence snippets and scope
 rules only — never traffic bodies or full headers — and every interpolated
 string is HTML-escaped. Treat report files as sensitive: they disclose
 hostnames, paths, and security observations.
+
+## Phase 8 posture
+
+WebSocket frame payloads are relayed but never stored or inspected; only
+metadata (direction/opcode/length/masking/FIN) is recorded. Peers must still
+mask/unmask per RFC 6455 — the proxy forwards frame bytes verbatim.
 
 ## Phase 3 posture
 

@@ -1,6 +1,6 @@
 # RustSec Suite — Architecture Overview
 
-Status: Phase 7 implemented (proxy, scope, history, CONNECT, TLS interception, Repeater, Intruder, Scanner, Reporting). This document describes
+Status: Phase 8 implemented (proxy, scope, history, CONNECT, TLS interception, Repeater, Intruder, Scanner, Reporting, WebSocket). This document describes
 the target architecture and the decisions Phases 1-2 fix. Features described for later
 phases are explicitly marked as designed, not implemented.
 
@@ -195,6 +195,11 @@ exchange/finding detail; reports are rendered by core as escaped,
 self-contained HTML (evidence snippets only, no bodies) and written via the
 private atomic writer into `<project>/reports/`. Report templates remain
 deferred.
+
+Phase 8 notes: WebSocket upgrades are detected in the strict parser and
+relayed frame-by-frame after the 101 handshake; only frame metadata is
+stored (migration `0007`). Frame payloads stream through unbuffered and
+uninspected, preserving peer masking verbatim.
 
 ## 6. TLS interception workflow (Phase 3 implemented)
 
