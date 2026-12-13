@@ -7,8 +7,9 @@ use std::{
 use std::net::SocketAddr;
 
 use rustsec_common::{
-    CaInfo, ExchangeDetail, ExchangeSummary, HistoryFilter, NewProject, ProjectId, ProjectSummary,
-    ProxyMetrics, ProxyState, RequestId, ScopeKind, ScopeRule, ScopeRuleId,
+    CaInfo, CapturedExchange, DirectRequest, ExchangeDetail, ExchangeSummary, HistoryFilter,
+    NewProject, ProjectId, ProjectSummary, ProxyMetrics, ProxyState, RequestId, ScopeKind,
+    ScopeRule, ScopeRuleId,
 };
 use rustsec_configuration::{AppConfig, AppPaths};
 use rustsec_event_system::EventBus;
@@ -76,6 +77,10 @@ pub enum OpRequest {
     },
     SetTlsInterception {
         enabled: bool,
+    },
+    SendRepeater {
+        project_id: ProjectId,
+        request: DirectRequest,
     },
 }
 
@@ -154,6 +159,10 @@ pub enum OpOutcome {
     },
     TlsInterceptionChanged {
         enabled: bool,
+    },
+    RepeaterSent {
+        project_id: ProjectId,
+        exchange: Box<CapturedExchange>,
     },
     Failed {
         message: String,
@@ -408,6 +417,16 @@ async fn handle_network(core: &SuiteCore, request: OpRequest) -> OpOutcome {
         },
         OpRequest::SetTlsInterception { enabled } => match core.set_tls_interception(enabled) {
             Ok(()) => OpOutcome::TlsInterceptionChanged { enabled },
+            Err(error) => failed(&error),
+        },
+        OpRequest::SendRepeater {
+            project_id,
+            request,
+        } => match core.send_repeater(project_id, &request).await {
+            Ok(exchange) => OpOutcome::RepeaterSent {
+                project_id,
+                exchange: Box::new(exchange),
+            },
             Err(error) => failed(&error),
         },
         _ => OpOutcome::Failed {

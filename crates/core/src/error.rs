@@ -27,4 +27,6 @@ pub enum CoreError {
     Proxy(#[from] rustsec_proxy::ProxyError),
     #[error("exchange not found: {0}")]
     ExchangeNotFound(RequestId),
+    #[error("invalid repeater request: {0}")]
+    InvalidRequest(String),
 }

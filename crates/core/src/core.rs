@@ -7,10 +7,10 @@ use std::{
 
 use chrono::Utc;
 use rustsec_common::{
-    BodyRef, CaInfo, ExchangeDetail, ExchangeSummary, HistoryFilter, NewProject, ProjectId,
-    ProjectSummary, ProxyMetrics, ProxyState, RequestId, ScopeKind, ScopePolicy, ScopeRule,
-    ScopeSpec, create_private_dir, ensure_private_dir, normalize_description,
-    normalize_project_name, slugify,
+    BodyRef, CaInfo, CapturedExchange, DirectRequest, ExchangeDetail, ExchangeSummary,
+    HistoryFilter, NewProject, ProjectId, ProjectSummary, ProxyMetrics, ProxyState, RequestId,
+    ScopeKind, ScopePolicy, ScopeRule, ScopeSpec, create_private_dir, ensure_private_dir,
+    normalize_description, normalize_project_name, slugify,
 };
 use rustsec_configuration::{AppConfig, AppPaths};
 use rustsec_event_system::{AppEvent, EventBus};
@@ -389,6 +389,36 @@ impl SuiteCore {
             tls: tls_slot,
         });
         Ok(addr)
+    }
+
+    pub async fn send_repeater(
+        &self,
+        project_id: ProjectId,
+        request: &DirectRequest,
+    ) -> Result<CapturedExchange, CoreError> {
+        let store = self.active_store(project_id)?;
+        let rules = store.list_scope_rules().await?;
+        let allow_private_targets = store.metadata().await?.allow_private_targets;
+        let policy = ScopePolicy {
+            rules,
+            allow_private_targets,
+        };
+        let config = self.config();
+        let settings = rustsec_proxy::DirectSettings {
+            connect_timeout: Duration::from_secs(config.proxy.connection_timeout_secs),
+            request_timeout: Duration::from_secs(config.proxy.request_timeout_secs),
+            capture_limit: config.storage.max_body_bytes,
+            tls_client_config: None,
+        };
+        let exchange = rustsec_proxy::send_direct(request, &policy, &settings)
+            .await
+            .map_err(CoreError::InvalidRequest)?;
+        store.insert_exchange(&exchange).await?;
+        self.events.emit(AppEvent::ExchangeCaptured {
+            project_id,
+            summary: exchange.summary(),
+        });
+        Ok(exchange)
     }
 
     pub fn stop_proxy(&self) -> Option<ProjectId> {

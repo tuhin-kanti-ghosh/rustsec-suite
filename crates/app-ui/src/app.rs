@@ -533,6 +533,9 @@ impl SuiteApp {
                     "TLS interception disabled"
                 });
             }
+            OpOutcome::RepeaterSent { .. } => {
+                self.set_success("Repeater request sent");
+            }
             OpOutcome::HistoryCleared {
                 project_id,
                 removed,
