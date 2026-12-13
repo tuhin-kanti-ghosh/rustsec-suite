@@ -118,6 +118,10 @@ pub(crate) struct SettingsDraft {
 
 /// The eframe application. It owns the worker handle so closing the window also
 /// stops the core thread.
+// SuiteApp legitimately holds several independent UI toggles (core readiness,
+// secret reveal, CA replacement confirmation, interception); grouping them
+// into nested state structs would churn every screen for no behavior gain.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug)]
 pub struct SuiteApp {
     pub(crate) ops: Option<CoreOps>,
