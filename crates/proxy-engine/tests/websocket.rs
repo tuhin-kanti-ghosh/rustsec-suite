@@ -27,7 +27,7 @@ async fn spawn_ws_origin() -> u16 {
                 let mut head_end = None;
                 while head_end.is_none() {
                     match timeout(Duration::from_secs(3), stream.read(&mut buf)).await {
-                        Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return,
+                        Ok(Ok(0) | Err(_)) | Err(_) => return,
                         Ok(Ok(n)) => {
                             received.extend_from_slice(&buf[..n]);
                             head_end = received
@@ -52,7 +52,7 @@ async fn spawn_ws_origin() -> u16 {
                     // Need at least 2 header bytes.
                     while pending.len() < 2 {
                         match timeout(Duration::from_secs(5), stream.read(&mut buf)).await {
-                            Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return,
+                            Ok(Ok(0) | Err(_)) | Err(_) => return,
                             Ok(Ok(n)) => pending.extend_from_slice(&buf[..n]),
                             Err(_) => return,
                         }
@@ -65,7 +65,7 @@ async fn spawn_ws_origin() -> u16 {
                     if len == 126 {
                         while pending.len() < offset + 2 {
                             match timeout(Duration::from_secs(5), stream.read(&mut buf)).await {
-                                Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return,
+                                Ok(Ok(0) | Err(_)) | Err(_) => return,
                                 Ok(Ok(n)) => pending.extend_from_slice(&buf[..n]),
                                 Err(_) => return,
                             }
@@ -77,7 +77,7 @@ async fn spawn_ws_origin() -> u16 {
                     let total_needed = offset + mask_len + len as usize;
                     while pending.len() < total_needed {
                         match timeout(Duration::from_secs(5), stream.read(&mut buf)).await {
-                            Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return,
+                            Ok(Ok(0) | Err(_)) | Err(_) => return,
                             Ok(Ok(n)) => pending.extend_from_slice(&buf[..n]),
                             Err(_) => return,
                         }
