@@ -1,6 +1,6 @@
 # RustSec Suite — Architecture Overview
 
-Status: Phase 2 implemented (proxy, scope, history, CONNECT). This document describes
+Status: Phase 3 implemented (proxy, scope, history, CONNECT, TLS interception). This document describes
 the target architecture and the decisions Phases 1-2 fix. Features described for later
 phases are explicitly marked as designed, not implemented.
 
@@ -170,7 +170,18 @@ Stopped -> Starting -> Running -> Draining -> Stopped
 Counters (connections, active requests, bytes, errors) are atomics sampled by the UI, not
 sent through the event bus. Lifecycle transitions are events.
 
-## 6. TLS interception workflow (Phase 3 design)
+## 6. TLS interception workflow (Phase 3 implemented)
+
+Phase 3 notes: `rustsec-tls` owns CA generation (`<data>/ca/`, key `0600`, never
+exposed past the crate), leaf minting (in-memory cache, 7-day leaves, 10-year CA),
+and rustls configs (ring provider). Enablement is `security.tls_interception_enabled`
+(default off, requires a CA) and applies live to the running proxy through the same
+`Arc<RwLock<...>>` sharing as scope policy. Upstream TLS completes **before** the
+`200` reply so verification failures map to generated 502/504 CONNECT rows; client
+handshake failures (wrong trust, h2-only ALPN, SNI mismatch with the CONNECT
+authority) are recorded rows. Decrypted streams reuse the plaintext exchange flow
+with scheme `https`; no schema change was needed. HTTP/2, QUIC, upstream mTLS, and
+pinning remain non-goals with recorded errors.
 
 1. User explicitly generates the local CA. No silent install.
 2. CA private key is written with 0600 permissions in the data directory (OS keyring is the

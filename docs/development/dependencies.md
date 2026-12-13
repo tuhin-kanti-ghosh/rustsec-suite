@@ -19,6 +19,9 @@ locked in `Cargo.lock`.
 | `anyhow` | 1.0.105 | Error context in the binary and startup path. |
 | `directories` | 6.0.0 | Platform configuration and data directories. |
 | `tempfile` | 3.27 | Test-only temporary directories. |
+| `rustls` / `tokio-rustls` | 0.23 / 0.26 | Phase 3: TLS termination and upstream validated connections (ring provider). |
+| `rcgen` | 0.14 | Phase 3: local CA and per-host leaf certificate generation (ring crypto). |
+| `rustls-native-certs` | 0.8 | Phase 3: OS native root store for upstream verification. |
 | `httparse` | 1.10 | Phase 2: HTTP head tokenization only; all framing validation is owned by the proxy crate. |
 | `http` | 1.x | Phase 2: URI parsing and status reason phrases in the proxy crate. |
 | `sha2` | 0.10 | Phase 2: SHA-256 digests of captured bodies in the proxy crate. |
@@ -26,9 +29,8 @@ locked in `Cargo.lock`.
 ## Deliberate omissions
 
 - No web framework, no embedded browser, and no JavaScript runtime.
-- No TLS stack in Phase 2: `CONNECT` tunnels are opaque and there is no interception.
-  HTTP parsing is the hand-rolled engine in `rustsec-proxy` on `httparse` tokens; no
-  HTTP server/client framework is used.
+- No OpenSSL/native-tls and no HTTP/2 stack: interception negotiates `http/1.1` only.
+  HTTP parsing stays the hand-rolled engine in `rustsec-proxy` on `httparse` tokens.
 - No database ORM; SQLx with explicit SQL and manual row mapping keeps migrations and error
   behavior visible.
 - No plugin runtime or scripting engine.

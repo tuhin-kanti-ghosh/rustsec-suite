@@ -6,7 +6,9 @@ Each phase is complete when it builds, the gate passes, and the desktop shell ex
 only working controls. Do not add placeholder crates, mock traffic, dead buttons, or
 unfinished screens. New phases arrive with their own plan and tests. Phase 2 added the
 scope-enforced HTTP proxy, captured history, and CONNECT tunnels; TLS interception is a
-later phase and must never bypass certificate verification.
+later phase and must never bypass certificate verification. Phase 3 added TLS
+interception behind an explicit CA + enable toggle; upstream verification must
+never be weakened.
 
 ## Setup
 

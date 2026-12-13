@@ -83,3 +83,37 @@ fn ca_generation_enable_and_start_gating() {
         }
     ));
 }
+
+#[test]
+fn start_proxy_refuses_enabled_interception_without_ca() {
+    use common::create_and_open;
+
+    let env = TestEnv::new();
+    let ops = CoreOps::start(
+        env.paths.clone(),
+        env.config_with_free_port(),
+        env.events.clone(),
+    )
+    .unwrap();
+    let project = create_and_open(&ops);
+
+    ops.submit(OpRequest::GenerateCa { replace: false })
+        .unwrap();
+    wait_for(&ops, |o| matches!(o, OpOutcome::CaGenerated { .. }));
+    ops.submit(OpRequest::SetTlsInterception { enabled: true })
+        .unwrap();
+    wait_for(&ops, |o| {
+        matches!(o, OpOutcome::TlsInterceptionChanged { enabled: true })
+    });
+
+    // CA files vanish after enabling: starting must fail loudly, never
+    // silently fall back to opaque tunneling.
+    std::fs::remove_dir_all(env.paths.data_dir().join("ca")).unwrap();
+
+    ops.submit(OpRequest::StartProxy {
+        project_id: project.id,
+    })
+    .unwrap();
+    let failed = wait_for(&ops, |o| matches!(o, OpOutcome::Failed { .. }));
+    assert!(matches!(failed, OpOutcome::Failed { message } if message.contains("CA")));
+}

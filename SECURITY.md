@@ -6,6 +6,7 @@
 | --- | --- |
 | `0.1.x` (Phase 1) | Supported for security reports |
 | `0.2.x` (Phase 2) | Supported for security reports |
+| `0.3.x` (Phase 3) | Supported for security reports |
 
 ## Reporting a vulnerability
 
@@ -14,9 +15,20 @@ reporting on the repository when it is available, or contact the maintainer priv
 through the repository profile. Include the affected version, reproduction steps, and the
 impact you believe is possible.
 
-## Phase 2 posture
+## Phase 3 posture
 
-The Phase 1 desktop foundation now includes a user-started forward proxy.
+The Phase 2 proxy now optionally intercepts TLS when the user enables it.
+
+- The local CA is generated only on explicit user action (Settings). Its key lives at
+  `<data>/ca/rustsec-ca.key` with `0600` permissions in a `0700` directory and never
+  leaves the `rustsec-tls` crate. Anyone with that key can mint trusted certificates:
+  protect the data directory accordingly, and replace the CA (invalidating client
+  trust) if it may have been exposed.
+- Interception is off by default (`security.tls_interception_enabled = false`) and
+  every CONNECT is still scope/policy-checked first. Upstream verification uses OS
+  native roots and is **never** disabled; there is no accept-invalid-certificates mode.
+- Intercepted exchanges are stored with the same plaintext-at-rest exposure as
+  plaintext captures (full decrypted heads/bodies in the project database).
 
 - The proxy is off until the user starts it for the open project. It binds loopback by
   default; non-loopback addresses require `security.allow_remote_bind = true` in
@@ -30,9 +42,10 @@ The Phase 1 desktop foundation now includes a user-started forward proxy.
   (filesystem permissions only). Treat project directories as sensitive: they contain
   full headers and bodies, including credentials. Header values are masked in the UI
   detail view by default, but the stored bytes are complete.
-- `CONNECT` tunnels are opaque: payload bytes are relayed but never inspected, stored,
-  or decrypted. Upstream TLS verification is performed by the client through the
-  tunnel, never bypassed by the proxy. There is no TLS interception in Phase 2.
+- Without interception, `CONNECT` tunnels remain opaque: payload is relayed but never
+  inspected or stored, and upstream TLS verification is the client's. With
+  interception on, the client verifies our minted leaf (signed by the local CA the
+  user installed) and the proxy verifies the origin against native roots.
 - The application makes no telemetry or cloud calls. Outbound connections exist only
   for proxied requests the user/clients initiate.
 - Project directories are created with 0700 permissions on Unix; configuration, database,
@@ -53,7 +66,7 @@ The Phase 1 desktop foundation now includes a user-started forward proxy.
 - The log file is append-only and has no built-in rotation; rotate it externally.
 - SQLite WAL and shared-memory sidecar files are created by SQLite with the same 0600 mode
   on Unix; the containing directory remains 0700.
-- TLS interception and CA key protection are future phases. The hand-rolled HTTP parser
+- The hand-rolled HTTP parser
   is deliberately strict (ambiguous framing, obs-fold, duplicate Host/Content-Length,
   and host/authority mismatches are rejected), but it is new code: treat captured
   evidence from hostile origins accordingly.

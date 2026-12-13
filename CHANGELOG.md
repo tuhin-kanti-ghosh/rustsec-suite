@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic
 versioning.
 
+## [0.3.0] - 2026-12-14
+
+### Added
+
+- Optional TLS interception (`rustsec-tls`): explicit local CA generation under
+  `<data>/ca/` (0600 key, fingerprint in Settings), per-host leaf minting with
+  in-memory caching, and `CONNECT` termination that opens a validated upstream TLS
+  connection (native roots, ALPN `http/1.1`) before replying `200`.
+- Intercepted exchanges are captured through the Phase 2 engine as scheme `https`
+  rows with decrypted heads/bodies; handshake and upstream-verification failures are
+  recorded rows with clear errors, never bypassed.
+- Settings TLS card (status, copy certificate, generate/replace with confirmation,
+  immediate enable toggle), proxy-card interception indicator, and an intercepted
+  note in exchange detail.
+
+### Security
+
+- Interception off by default; enabling requires a generated CA, and starting the
+  proxy with interception on but no usable CA fails visibly instead of downgrading.
+- No storage schema change; opaque CONNECT behavior is unchanged when interception
+  is off.
+
 ## [0.2.0] - 2026-12-14
 
 ### Added

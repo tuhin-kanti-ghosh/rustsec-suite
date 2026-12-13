@@ -2,11 +2,11 @@
 
 A local, offline-first web application security workbench written in Rust.
 
-**Status: Phase 2.** The desktop shell, project management, configuration, logging,
-SQLite storage, and the typed event system from Phase 1 are joined by a scope-enforced
-HTTP/1.1 forward proxy with captured history and opaque CONNECT tunnels. TLS
-interception, the scanner, intruder, and reporting are **not implemented**. No UI
-control pretends otherwise.
+**Status: Phase 3.** Phases 1-2 (desktop shell, projects, scope-enforced HTTP/1.1
+forward proxy with captured history and opaque CONNECT tunnels) are joined by optional
+TLS interception: with a locally generated CA installed in your client and interception
+enabled, HTTPS traffic is decrypted and captured like plaintext. The scanner,
+intruder, and reporting are **not implemented**. No UI control pretends otherwise.
 
 ## Features (Phases 1-2)
 
@@ -33,14 +33,20 @@ control pretends otherwise.
 - Captured history per project: raw request/response heads, decoded bodies (capped at
   `storage.max_body_bytes`), timings, and the scope decision. Generated responses keep
   a NULL response head; malformed origin heads keep their partial bytes.
-- `CONNECT` tunnels are relayed opaquely and recorded as metadata only. Sensitive
-  header values are masked in the detail view until explicitly revealed.
+- `CONNECT` tunnels are relayed opaquely by default (metadata only). With TLS
+  interception enabled (Settings -> TLS interception), the proxy terminates the
+  client's TLS with a per-host leaf signed by your local CA, opens a **validated**
+  upstream TLS connection (OS native roots; verification is never disabled), and
+  captures the decrypted exchange. Sensitive header values are masked in the detail
+  view until explicitly revealed.
 
 ## Deliberately not implemented
 
-TLS interception or CA management, request editing/replay, WebSocket forwarding, client
+HTTP/2 or QUIC interception (ALPN is `http/1.1` only), upstream mutual TLS,
+bypassing certificate pinning, request editing/replay, WebSocket forwarding, client
 keep-alive (one exchange per connection), scanner, intruder, plugins, and report
-generation. HTTPS traffic is carried only as an opaque `CONNECT` tunnel in Phase 2.
+generation. Clients that pin certificates or require mTLS cannot be intercepted and
+fail with a recorded error.
 
 ## Using the proxy
 
@@ -51,6 +57,11 @@ generation. HTTPS traffic is carried only as an opaque `CONNECT` tunnel in Phase
    `curl -x http://127.0.0.1:8080 http://127.0.0.1:9000/`
 4. Review or clear the capture on the HTTP history screen. Stopping the proxy, closing
    the project, switching projects, or closing the window shuts it down cleanly.
+
+For HTTPS inspection: in Settings, generate the local CA, install
+`<data>/ca/rustsec-ca.crt` into your browser/OS trust store, enable TLS interception,
+then browse normally through the proxy, e.g.
+`curl --cacert <data>/ca/rustsec-ca.crt -x http://127.0.0.1:8080 https://example.com/`.
 
 ## Requirements
 
@@ -112,13 +123,14 @@ need retention limits. Captured exchanges are purged on project open after
 | `crates/configuration` | `AppConfig`, `AppPaths`, TOML load/save/validation |
 | `crates/storage-engine` | SQLite pools, embedded migrations, registry, project, scope, and history stores |
 | `crates/proxy-engine` | scope-enforced HTTP/1.1 forward proxy, CONNECT tunnels, capture writer |
+| `crates/tls-engine` | local CA generation/loading, leaf minting, rustls configs for interception |
 | `crates/core` | project lifecycle, `SuiteCore`, proxy control, `CoreOps` worker bridge |
 | `crates/app-ui` | egui theme, launcher, project overview, proxy card, history/detail/scope screens, settings |
 | `crates/app` | binary entry point, logging, composition root, headless check |
 
-Dependency direction is one-way: `app -> app-ui -> core -> proxy -> {storage, events} ->
-common`, with `core` also consuming `configuration`, `storage`, and `event-system`
-directly. The UI does not depend on SQLite or sockets.
+Dependency direction is one-way: `app -> app-ui -> core -> {proxy -> tls, tls} ->
+common`, with `core` and `proxy` also consuming `storage`/`event-system` directly.
+The UI does not depend on SQLite or sockets.
 
 ## Development gate
 
