@@ -8,10 +8,11 @@ use std::{
 use chrono::Utc;
 use rustsec_common::{
     BodyRef, CaInfo, CapturedExchange, DirectRequest, ExchangeDetail, ExchangeSummary, Finding,
-    FindingId, FindingStatus, HistoryFilter, NewProject, Note, NoteId, NoteParent, ProjectId,
-    ProjectSummary, ProxyMetrics, ProxyState, RequestId, ScanMode, ScanRun, ScanRunId,
-    ScanRunStatus, ScopeKind, ScopePolicy, ScopeRule, ScopeSpec, Severity, SiteMapNode,
-    create_private_dir, ensure_private_dir, normalize_description, normalize_project_name, slugify,
+    FindingId, FindingStatus, HistoryFilter, NewProject, Note, NoteId, NoteParent, PluginHook,
+    PluginId, PluginInfo, ProjectId, ProjectSummary, ProxyMetrics, ProxyState, RequestId, ScanMode,
+    ScanRun, ScanRunId, ScanRunStatus, ScopeKind, ScopePolicy, ScopeRule, ScopeSpec, Severity,
+    SiteMapNode, create_private_dir, ensure_private_dir, normalize_description,
+    normalize_project_name, slugify,
 };
 use rustsec_configuration::{AppConfig, AppPaths};
 use rustsec_event_system::{AppEvent, EventBus};
@@ -421,7 +422,9 @@ impl SuiteCore {
             capture_limit: config.storage.max_body_bytes,
             tls_client_config: None,
         };
-        let exchange = rustsec_proxy::send_direct(request, &policy, &settings)
+        let mut request = request.clone();
+        self.apply_header_plugins(project_id, &mut request).await?;
+        let exchange = rustsec_proxy::send_direct(&request, &policy, &settings)
             .await
             .map_err(CoreError::InvalidRequest)?;
         store.insert_exchange(&exchange).await?;
@@ -840,6 +843,200 @@ impl SuiteCore {
     ) -> Result<Vec<rustsec_common::WsFrameSummary>, CoreError> {
         let store = self.active_store(project_id)?;
         Ok(store.list_ws_frames(exchange_id).await?)
+    }
+
+    pub async fn list_plugins(&self, project_id: ProjectId) -> Result<Vec<PluginInfo>, CoreError> {
+        let store = self.active_store(project_id)?;
+        Ok(store.list_plugins().await?)
+    }
+
+    pub async fn import_plugin(
+        &self,
+        project_id: ProjectId,
+        source_path: &str,
+        hook: PluginHook,
+    ) -> Result<PluginInfo, CoreError> {
+        let summary = self.active_summary(project_id)?;
+        let store = self.active_store(project_id)?;
+        let source = std::path::Path::new(source_path);
+        let bytes = fs::read(source)
+            .map_err(|e| CoreError::InvalidRequest(format!("cannot read plugin file: {e}")))?;
+        if bytes.len() > 16 * 1024 * 1024 {
+            return Err(CoreError::InvalidRequest(
+                "plugin file exceeds the 16 MiB limit".into(),
+            ));
+        }
+        if !bytes.starts_with(b"\0asm") {
+            return Err(CoreError::InvalidRequest(
+                "plugin file is not a wasm module".into(),
+            ));
+        }
+        let filename = source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| {
+                !name.is_empty()
+                    && *name != ".."
+                    && !name.contains('/')
+                    && !name.contains('\\')
+                    && name.ends_with(".wasm")
+            })
+            .ok_or_else(|| {
+                CoreError::InvalidRequest("plugin filename must be a plain .wasm file".into())
+            })?
+            .to_owned();
+        let name = filename
+            .strip_suffix(".wasm")
+            .unwrap_or(&filename)
+            .to_owned();
+        let project_dir = summary
+            .path
+            .parent()
+            .ok_or_else(|| CoreError::InvalidRequest("project path has no directory".into()))?;
+        let plugins_dir = project_dir.join("plugins");
+        ensure_private_dir(&plugins_dir)?;
+        rustsec_common::write_private_file_atomic(&plugins_dir.join(&filename), &bytes)?;
+        let created_at = chrono::DateTime::from_timestamp_millis(Utc::now().timestamp_millis())
+            .unwrap_or_else(Utc::now);
+        let info = PluginInfo {
+            id: PluginId::generate(),
+            name,
+            hook,
+            filename,
+            enabled: true,
+            created_at,
+        };
+        store.insert_plugin(&info).await?;
+        Ok(info)
+    }
+
+    pub async fn set_plugin_enabled(
+        &self,
+        project_id: ProjectId,
+        plugin_id: PluginId,
+        enabled: bool,
+    ) -> Result<PluginInfo, CoreError> {
+        let store = self.active_store(project_id)?;
+        store
+            .set_plugin_enabled(plugin_id, enabled)
+            .await?
+            .ok_or_else(|| CoreError::InvalidRequest("plugin not found".into()))
+    }
+
+    pub async fn delete_plugin(
+        &self,
+        project_id: ProjectId,
+        plugin_id: PluginId,
+    ) -> Result<PluginId, CoreError> {
+        let summary = self.active_summary(project_id)?;
+        let store = self.active_store(project_id)?;
+        let info = store
+            .delete_plugin(plugin_id)
+            .await?
+            .ok_or_else(|| CoreError::InvalidRequest("plugin not found".into()))?;
+        if let Some(project_dir) = summary.path.parent() {
+            let _ = fs::remove_file(project_dir.join("plugins").join(&info.filename));
+        }
+        Ok(plugin_id)
+    }
+
+    async fn apply_header_plugins(
+        &self,
+        project_id: ProjectId,
+        request: &mut DirectRequest,
+    ) -> Result<(), CoreError> {
+        let summary = self.active_summary(project_id)?;
+        let store = self.active_store(project_id)?;
+        let plugins = store.list_plugins().await?;
+        let project_dir = summary
+            .path
+            .parent()
+            .ok_or_else(|| CoreError::InvalidRequest("project path has no directory".into()))?;
+        for plugin in plugins
+            .iter()
+            .filter(|p| p.enabled && p.hook == PluginHook::TransformRequestHeaders)
+        {
+            let wasm_path = project_dir.join("plugins").join(&plugin.filename);
+            let wasm = fs::read(&wasm_path).map_err(|e| {
+                CoreError::InvalidRequest(format!("plugin {} file is missing: {e}", plugin.name))
+            })?;
+            let input = serde_json::json!({
+                "hook": plugin.hook.as_str(),
+                "method": request.method,
+                "scheme": request.scheme,
+                "host": request.host,
+                "port": request.port,
+                "path": request.origin_form,
+                "headers": request
+                    .headers
+                    .iter()
+                    .map(|h| [h.name.clone(), String::from_utf8_lossy(&h.value).into_owned()])
+                    .collect::<Vec<_>>(),
+            })
+            .to_string();
+            let output = rustsec_plugins::run_transform_headers(&wasm, &input).map_err(|e| {
+                CoreError::InvalidRequest(format!("plugin {} failed: {e}", plugin.name))
+            })?;
+            let parsed: serde_json::Value = serde_json::from_str(&output).map_err(|_| {
+                CoreError::InvalidRequest(format!("plugin {} returned invalid output", plugin.name))
+            })?;
+            let pairs = parsed
+                .get("headers")
+                .and_then(|value| value.as_array())
+                .ok_or_else(|| {
+                    CoreError::InvalidRequest(format!(
+                        "plugin {} returned invalid output",
+                        plugin.name
+                    ))
+                })?;
+            if pairs.len() > 200 {
+                return Err(CoreError::InvalidRequest(format!(
+                    "plugin {} returned too many headers",
+                    plugin.name
+                )));
+            }
+            let mut total_bytes = 0usize;
+            let mut new_headers = Vec::with_capacity(pairs.len());
+            for pair in pairs {
+                let items = pair.as_array().ok_or_else(|| {
+                    CoreError::InvalidRequest(format!(
+                        "plugin {} returned an invalid header pair",
+                        plugin.name
+                    ))
+                })?;
+                if items.len() != 2 {
+                    return Err(CoreError::InvalidRequest(format!(
+                        "plugin {} returned an invalid header pair",
+                        plugin.name
+                    )));
+                }
+                let name = items[0].as_str().ok_or_else(|| {
+                    CoreError::InvalidRequest(format!(
+                        "plugin {} returned an invalid header name",
+                        plugin.name
+                    ))
+                })?;
+                let value = items[1].as_str().ok_or_else(|| {
+                    CoreError::InvalidRequest(format!(
+                        "plugin {} returned an invalid header value",
+                        plugin.name
+                    ))
+                })?;
+                total_bytes += name.len() + value.len();
+                if total_bytes > 64 * 1024 {
+                    return Err(CoreError::InvalidRequest(format!(
+                        "plugin {} returned oversized headers",
+                        plugin.name
+                    )));
+                }
+                new_headers.push(rustsec_common::HeaderField {
+                    name: name.trim().to_owned(),
+                    value: value.as_bytes().to_vec(),
+                });
+            }
+            request.headers = new_headers;
+        }
+        Ok(())
     }
 
     pub fn stop_proxy(&self) -> Option<ProjectId> {

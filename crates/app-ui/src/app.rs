@@ -923,6 +923,10 @@ impl SuiteApp {
                     self.finding_notes.retain(|note| note.id != note_id);
                 }
             }
+            OpOutcome::Plugins { .. }
+            | OpOutcome::PluginImported { .. }
+            | OpOutcome::PluginEnabledChanged { .. }
+            | OpOutcome::PluginDeleted { .. } => {}
             OpOutcome::WsFrames {
                 project_id,
                 exchange_id,

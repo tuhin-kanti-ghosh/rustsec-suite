@@ -9,8 +9,9 @@ use std::net::SocketAddr;
 use rustsec_common::{
     CaInfo, CapturedExchange, DirectRequest, ExchangeDetail, ExchangeSummary, Finding, FindingId,
     FindingStatus, HistoryFilter, IntruderResultSummary, IntruderRunId, NewProject, Note, NoteId,
-    NoteParent, ProjectId, ProjectSummary, ProxyMetrics, ProxyState, RequestId, ScanMode,
-    ScanRunId, ScanRunStatus, ScopeKind, ScopeRule, ScopeRuleId, Severity, SiteMapNode,
+    NoteParent, PluginHook, PluginId, PluginInfo, ProjectId, ProjectSummary, ProxyMetrics,
+    ProxyState, RequestId, ScanMode, ScanRunId, ScanRunStatus, ScopeKind, ScopeRule, ScopeRuleId,
+    Severity, SiteMapNode,
 };
 use rustsec_configuration::{AppConfig, AppPaths};
 use rustsec_event_system::EventBus;
@@ -133,6 +134,23 @@ pub enum OpRequest {
     ListWsFrames {
         project_id: ProjectId,
         exchange_id: RequestId,
+    },
+    ListPlugins {
+        project_id: ProjectId,
+    },
+    ImportPlugin {
+        project_id: ProjectId,
+        source_path: String,
+        hook: PluginHook,
+    },
+    SetPluginEnabled {
+        project_id: ProjectId,
+        plugin_id: PluginId,
+        enabled: bool,
+    },
+    DeletePlugin {
+        project_id: ProjectId,
+        plugin_id: PluginId,
     },
 }
 
@@ -276,6 +294,22 @@ pub enum OpOutcome {
         project_id: ProjectId,
         exchange_id: RequestId,
         frames: Vec<rustsec_common::WsFrameSummary>,
+    },
+    Plugins {
+        project_id: ProjectId,
+        rows: Vec<PluginInfo>,
+    },
+    PluginImported {
+        project_id: ProjectId,
+        info: PluginInfo,
+    },
+    PluginEnabledChanged {
+        project_id: ProjectId,
+        info: PluginInfo,
+    },
+    PluginDeleted {
+        project_id: ProjectId,
+        plugin_id: PluginId,
     },
     Failed {
         message: String,
@@ -674,6 +708,39 @@ async fn handle_network(core: &SuiteCore, request: OpRequest) -> OpOutcome {
                 project_id,
                 exchange_id,
                 frames,
+            },
+            Err(error) => failed(&error),
+        },
+        OpRequest::ListPlugins { project_id } => match core.list_plugins(project_id).await {
+            Ok(rows) => OpOutcome::Plugins { project_id, rows },
+            Err(error) => failed(&error),
+        },
+        OpRequest::ImportPlugin {
+            project_id,
+            source_path,
+            hook,
+        } => match core.import_plugin(project_id, &source_path, hook).await {
+            Ok(info) => OpOutcome::PluginImported { project_id, info },
+            Err(error) => failed(&error),
+        },
+        OpRequest::SetPluginEnabled {
+            project_id,
+            plugin_id,
+            enabled,
+        } => match core
+            .set_plugin_enabled(project_id, plugin_id, enabled)
+            .await
+        {
+            Ok(info) => OpOutcome::PluginEnabledChanged { project_id, info },
+            Err(error) => failed(&error),
+        },
+        OpRequest::DeletePlugin {
+            project_id,
+            plugin_id,
+        } => match core.delete_plugin(project_id, plugin_id).await {
+            Ok(plugin_id) => OpOutcome::PluginDeleted {
+                project_id,
+                plugin_id,
             },
             Err(error) => failed(&error),
         },

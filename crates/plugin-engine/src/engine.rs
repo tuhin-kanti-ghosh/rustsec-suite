@@ -21,7 +21,22 @@ struct HostState {
 /// arguments; execution is bounded by fuel and a memory limit, and stdout
 /// capture is capped. Any trap (including out-of-fuel) is an error the
 /// caller surfaces — the host never falls back to untransformed input.
+///
+/// Execution runs on a dedicated OS thread: wasmtime-wasi's synchronous
+/// preview1 implementation blocks on a futures executor internally, which
+/// panics when called from within an existing Tokio runtime (the core
+/// worker). Spawning here makes the call safe from any calling context.
 pub fn run_transform_headers(module_bytes: &[u8], input_json: &str) -> Result<String, PluginError> {
+    std::thread::scope(|scope| {
+        let handle = scope.spawn(|| run_inner(module_bytes, input_json));
+        match handle.join() {
+            Ok(result) => result,
+            Err(_) => Err(PluginError::Trap("plugin thread panicked".into())),
+        }
+    })
+}
+
+fn run_inner(module_bytes: &[u8], input_json: &str) -> Result<String, PluginError> {
     let mut config = Config::new();
     config.consume_fuel(true);
     let engine = Engine::new(&config).map_err(|e| PluginError::Engine(e.to_string()))?;
