@@ -223,6 +223,63 @@ impl SuiteApp {
                         }
                     }
                 });
+                if exchange.response.as_ref().and_then(|r| r.status) == Some(101) {
+                    self.ensure_ws_frames_loaded(exchange.id);
+                    ui.add_space(10.0);
+                    let frames = self.ws_frames.clone();
+                    widgets::card(ui, |ui| {
+                        ui.label(RichText::new("WebSocket frames").strong());
+                        widgets::muted(
+                            ui,
+                            "Payloads are not stored. Frame metadata only.",
+                        );
+                        ui.add_space(6.0);
+                        if frames.is_empty() {
+                            widgets::mono_muted(ui, "No frames recorded.");
+                        } else {
+                            egui::Grid::new("ws_frames_table")
+                                .num_columns(5)
+                                .spacing([14.0, 6.0])
+                                .striped(true)
+                                .show(ui, |ui| {
+                                    for label in ["Time", "Direction", "Opcode", "Length", "Masked"] {
+                                        ui.label(
+                                            RichText::new(label)
+                                                .small()
+                                                .strong()
+                                                .color(ui.visuals().weak_text_color()),
+                                        );
+                                    }
+                                    ui.end_row();
+                                    for frame in &frames {
+                                        ui.label(
+                                            RichText::new(
+                                                frame.created_at.format("%H:%M:%S").to_string(),
+                                            )
+                                            .monospace()
+                                            .small(),
+                                        );
+                                        ui.label(RichText::new(frame.direction.as_str()).small());
+                                        ui.label(
+                                            RichText::new(opcode_label(frame.opcode))
+                                                .monospace()
+                                                .small(),
+                                        );
+                                        ui.label(
+                                            RichText::new(frame.payload_len.to_string())
+                                                .monospace()
+                                                .small(),
+                                        );
+                                        ui.label(
+                                            RichText::new(if frame.masked { "yes" } else { "no" })
+                                                .small(),
+                                        );
+                                        ui.end_row();
+                                    }
+                                });
+                        }
+                    });
+                }
                 ui.add_space(10.0);
                 if let Some(project) = self.open_project.clone() {
                     let notes = self.exchange_notes.clone();
@@ -358,5 +415,17 @@ mod tests {
         let preview = hex_preview(&[0xde, 0xad, 0xbe, 0xef], 4);
         assert!(preview.contains("de ad be ef"));
         assert!(hex_preview(&vec![0u8; 1024], 16).lines().count() <= 1);
+    }
+}
+
+fn opcode_label(opcode: u8) -> String {
+    match opcode {
+        0 => "continuation".into(),
+        1 => "text".into(),
+        2 => "binary".into(),
+        8 => "close".into(),
+        9 => "ping".into(),
+        10 => "pong".into(),
+        other => format!("opcode {other}"),
     }
 }

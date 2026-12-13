@@ -8,6 +8,7 @@ use rustsec_common::{
     CaInfo, CapturedExchange, ExchangeDetail, ExchangeSummary, Finding, FindingStatus,
     HistoryFilter, IntruderResultSummary, IntruderRunId, Note, NoteParent, ProjectSummary,
     ProxyMetrics, ProxyState, RequestId, ScanRunId, ScopeKind, ScopeRule, Severity, SiteMapNode,
+    WsFrameSummary,
 };
 use rustsec_configuration::{AppConfig, AppPaths, Theme};
 use rustsec_core::{CoreOps, OpOutcome, OpRequest, SubmitError};
@@ -260,6 +261,8 @@ pub struct SuiteApp {
     pub(crate) notes_loaded_for: Option<NoteParent>,
     pub(crate) note_draft: String,
     pub(crate) include_false_positives: bool,
+    pub(crate) ws_frames: Vec<WsFrameSummary>,
+    pub(crate) ws_loaded_for: Option<rustsec_common::RequestId>,
     pub(crate) proxy_warnings: usize,
     last_status_poll: Option<Instant>,
     applied_theme: Option<Theme>,
@@ -305,6 +308,8 @@ impl SuiteApp {
             notes_loaded_for: None,
             note_draft: String::new(),
             include_false_positives: false,
+            ws_frames: Vec::new(),
+            ws_loaded_for: None,
             proxy_warnings: 0,
             last_status_poll: None,
             applied_theme: None,
@@ -412,6 +417,8 @@ impl SuiteApp {
         self.notes_loaded_for = None;
         self.note_draft.clear();
         self.include_false_positives = false;
+        self.ws_frames.clear();
+        self.ws_loaded_for = None;
     }
 
     pub(crate) fn open_repeater_blank(&mut self) {
@@ -483,6 +490,19 @@ impl SuiteApp {
                 project_id: project.id,
                 severity: self.findings.severity_filter,
                 status: self.findings.status_filter,
+            });
+        }
+    }
+
+    /// Submits a frame-metadata load once per WebSocket exchange.
+    pub(crate) fn ensure_ws_frames_loaded(&mut self, exchange_id: rustsec_common::RequestId) {
+        if self.ws_loaded_for != Some(exchange_id)
+            && let Some(project) = self.open_project.clone()
+        {
+            self.ws_loaded_for = Some(exchange_id);
+            self.submit(OpRequest::ListWsFrames {
+                project_id: project.id,
+                exchange_id,
             });
         }
     }
@@ -901,6 +921,16 @@ impl SuiteApp {
                 if self.is_active_project(project_id) {
                     self.exchange_notes.retain(|note| note.id != note_id);
                     self.finding_notes.retain(|note| note.id != note_id);
+                }
+            }
+            OpOutcome::WsFrames {
+                project_id,
+                exchange_id,
+                frames,
+            } => {
+                if self.is_active_project(project_id) {
+                    self.ws_frames = frames;
+                    self.ws_loaded_for = Some(exchange_id);
                 }
             }
             OpOutcome::ReportGenerated {
@@ -1694,5 +1724,28 @@ mod tests {
             note_id: note.id,
         });
         assert!(app.exchange_notes.is_empty());
+    }
+
+    #[test]
+    fn ws_frames_outcome_fills_state() {
+        let (_dir, mut app) = app();
+        let project = project("demo");
+        app.handle_outcome(OpOutcome::Opened {
+            project: project.clone(),
+        });
+        app.handle_outcome(OpOutcome::WsFrames {
+            project_id: project.id,
+            exchange_id: rustsec_common::RequestId::generate(),
+            frames: vec![rustsec_common::WsFrameSummary {
+                direction: rustsec_common::WsDirection::Client,
+                opcode: 1,
+                payload_len: 5,
+                masked: true,
+                fin: true,
+                created_at: Utc::now(),
+            }],
+        });
+        assert_eq!(app.ws_frames.len(), 1);
+        assert_eq!(app.ws_frames[0].opcode, 1);
     }
 }

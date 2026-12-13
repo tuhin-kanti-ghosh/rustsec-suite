@@ -130,6 +130,10 @@ pub enum OpRequest {
         project_id: ProjectId,
         include_false_positives: bool,
     },
+    ListWsFrames {
+        project_id: ProjectId,
+        exchange_id: RequestId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -267,6 +271,11 @@ pub enum OpOutcome {
         project_id: ProjectId,
         path: std::path::PathBuf,
         findings_included: usize,
+    },
+    WsFrames {
+        project_id: ProjectId,
+        exchange_id: RequestId,
+        frames: Vec<rustsec_common::WsFrameSummary>,
     },
     Failed {
         message: String,
@@ -654,6 +663,17 @@ async fn handle_network(core: &SuiteCore, request: OpRequest) -> OpOutcome {
                 project_id,
                 path,
                 findings_included,
+            },
+            Err(error) => failed(&error),
+        },
+        OpRequest::ListWsFrames {
+            project_id,
+            exchange_id,
+        } => match core.list_ws_frames(project_id, exchange_id).await {
+            Ok(frames) => OpOutcome::WsFrames {
+                project_id,
+                exchange_id,
+                frames,
             },
             Err(error) => failed(&error),
         },

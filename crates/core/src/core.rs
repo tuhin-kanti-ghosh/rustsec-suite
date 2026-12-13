@@ -833,6 +833,15 @@ impl SuiteCore {
         Ok((path, included))
     }
 
+    pub async fn list_ws_frames(
+        &self,
+        project_id: ProjectId,
+        exchange_id: rustsec_common::RequestId,
+    ) -> Result<Vec<rustsec_common::WsFrameSummary>, CoreError> {
+        let store = self.active_store(project_id)?;
+        Ok(store.list_ws_frames(exchange_id).await?)
+    }
+
     pub fn stop_proxy(&self) -> Option<ProjectId> {
         let running = self
             .proxy
