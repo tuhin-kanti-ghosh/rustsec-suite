@@ -1,0 +1,25 @@
+[package]
+name = "rustsec-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "rustsec-suite"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+eframe.workspace = true
+rustsec-common.workspace = true
+rustsec-configuration.workspace = true
+rustsec-core.workspace = true
+rustsec-event-system.workspace = true
+rustsec-ui.workspace = true
+tracing.workspace = true
+tracing-appender.workspace = true
+tracing-subscriber.workspace = true

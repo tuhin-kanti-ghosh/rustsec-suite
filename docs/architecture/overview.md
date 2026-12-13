@@ -1,0 +1,248 @@
+# RustSec Suite — Architecture Overview
+
+Status: Phase 1 implemented. This document describes the target architecture and the
+decisions that Phase 1 fixes. Features described for later phases are explicitly marked
+as designed, not implemented.
+
+## 1. Product boundary
+
+RustSec Suite is an offline-first, local web application security workbench. The operator
+authorizes a target and configures a client to use the local proxy. The suite only tests
+systems listed in the project's scope.
+
+Hard boundaries:
+
+- The proxy binds to loopback by default. Binding elsewhere requires an explicit security
+  acknowledgement in configuration.
+- Active testing is blocked for out-of-scope destinations.
+- No stealth, evasion, credential theft, persistence, or destructive automation.
+- No telemetry, no background uploads, no cloud dependency.
+- Captured secrets are masked in the UI and redacted on export by default.
+- Nothing that is not implemented is exposed in the UI as a working control.
+
+## 2. Known risks and hard problems
+
+These are the risks that shape the design; they are not solved by Phase 1.
+
+| Risk | Why it matters | Mitigation direction |
+| --- | --- | --- |
+| HTTP parser differentials | Proxy and origin disagreeing on message boundaries enables request smuggling | Preserve raw bytes; validate `Content-Length`/`Transfer-Encoding` before forwarding; reject ambiguous framing; fuzz the parser |
+| TLS interception is not universal | Certificate pinning, mTLS, QUIC/HTTP3, and non-proxy-aware clients break it | Document limits; never disable upstream verification; clear per-connection errors; no interception claim in UI |
+| CA private key compromise | A stolen CA key allows issuing trusted certificates | Generate on explicit action; 0600 file or OS secret store; never expose to plugins; rotation and removal flow |
+| Scope bypass | DNS rebinding, redirects, alternate IP encodings, and redirects can escape scope | Re-resolve and re-check scope per connection and per redirect; block link-local, loopback, cloud metadata, and private ranges unless explicitly authorized |
+| Memory exhaustion | Large or streaming bodies can exhaust RAM | Bounded buffers; spill to disk above threshold; per-project and global limits; backpressure |
+| SQLite write contention | History and findings write concurrently with UI reads | WAL mode, small write batches, separate reader pool, pagination, indexes |
+| UI stalls | Network or scan work on the UI thread freezes the window | UI only submits commands to a bounded worker; results stream back through typed events |
+| Plugin escape | Plugins execute untrusted code | Wasmtime sandbox, no host filesystem/network by default, fuel/time/memory limits, explicit approval |
+| False positives | Weak evidence erodes trust | Every finding requires evidence and reproduction steps; confidence levels are separate from severity |
+| Report overclaiming | A report that says "secure" misleads clients | Reports state what was tested and what was not; no blanket "secure" language |
+
+## 3. Workspace
+
+The target workspace is the crate list in the master specification. Phase 1 creates only
+crates that contain working code, so no placeholder crate exists:
+
+```text
+rustsec-suite/
+├── crates/
+│   ├── common/           domain identifiers, project names, private-file helpers
+│   ├── event-system/     typed bounded event bus
+│   ├── configuration/    TOML config, paths, validation, atomic writes
+│   ├── storage-engine/   SQLite pools, migrations, global registry, project stores
+│   ├── core/             orchestration, project lifecycle, async worker bridge
+│   ├── app-ui/           egui screens and theme; no networking
+│   └── app/              binary, logging, composition root, headless check
+├── docs/
+│   ├── architecture/
+│   ├── development/
+│   └── superpowers/plans/
+└── .github/workflows/
+```
+
+Dependency direction is one-way:
+
+```text
+app -> app-ui -> core -> storage -> common
+             \-> event-system
+app -> configuration -> common
+core -> configuration, storage, event-system, common
+```
+
+`common` has no workspace dependencies. `storage` never depends on `core`. The UI never
+depends on storage or SQLite; it talks to `core` through the worker bridge.
+
+Crates for the proxy, TLS, HTTP, WebSocket, scanner, intruder, plugins, and reporting are
+created in the phase that implements them, never as empty shells.
+
+## 4. Core HTTP request and response model (Phase 2 design)
+
+Canonical rule: the raw message bytes are the source of truth. Pretty views are derived and
+never written back silently. A manual edit creates a new request record; the original is
+retained for comparison.
+
+```rust
+pub struct CapturedExchange {
+    pub request_id: RequestId,
+    pub started_at: DateTime<Utc>,
+    pub source: TrafficSource,          // Proxy, Repeater, Intruder, Scanner, Api
+    pub scope: ScopeStatus,             // InScope, OutOfScope, Unknown
+    pub request: CapturedRequest,
+    pub response: Option<CapturedResponse>,
+}
+
+pub struct CapturedRequest {
+    pub method: Method,                 // validated ASCII token
+    pub target: RequestTarget,          // origin-form or absolute-form, raw preserved
+    pub version: HttpVersion,
+    pub headers: HeaderList,            // ordered; duplicate names; original casing
+    pub body: BodyRef,
+    pub tls: Option<TlsInfo>,           // SNI, version, ALPN, peer certificate summary
+}
+
+pub struct CapturedResponse {
+    pub status: StatusCode,
+    pub reason: Option<String>,
+    pub version: HttpVersion,
+    pub headers: HeaderList,
+    pub body: BodyRef,
+    pub timing: ExchangeTiming,         // connect, ttfb, total, all monotonic -> duration
+}
+
+pub struct BodyRef {
+    pub storage: BodyStorage,           // Inline(Arc<[u8]>), File { path, offset, len }, Unavailable
+    pub observed_len: u64,
+    pub truncated: bool,
+    pub sha256: [u8; 32],
+}
+```
+
+Rules:
+
+- `Content-Length` and `Transfer-Encoding` are both inspected; conflicting framing is
+  rejected before forwarding.
+- Untouched requests are forwarded from the original byte buffer where possible.
+- Editing a body recalculates `Content-Length` and invalidates the cached hash.
+- Bodies are captured in memory only up to a configurable threshold; larger bodies spill
+  to project storage and store an offset/length reference.
+- Binary content is detected rather than decoded as text.
+- Sensitive values are tagged for masking, not removed from evidence.
+
+## 5. Proxy lifecycle (Phase 2 design)
+
+```text
+Stopped -> Starting -> Running -> Draining -> Stopped
+                \-> Failed
+```
+
+- `Starting`: bind the listener, build the rustls configuration (if interception is on),
+  create the bounded accept loop.
+- `Running`: accept tasks are tracked in a `JoinSet` and gated by a semaphore; per-connection
+  timeouts and a global cancellation token apply.
+- `Draining`: stop accepting, cancel in-flight work, wait up to a bounded grace period, then
+  abort remaining tasks. Publish a final counter snapshot.
+- `Failed`: bind/TLS setup errors are surfaced with the address and reason; the UI shows
+  `Stopped`, never a false `Running` state.
+
+Counters (connections, active requests, bytes, errors) are atomics sampled by the UI, not
+sent through the event bus. Lifecycle transitions are events.
+
+## 6. TLS interception workflow (Phase 3 design)
+
+1. User explicitly generates the local CA. No silent install.
+2. CA private key is written with 0600 permissions in the data directory (OS keyring is the
+   preferred upgrade) and never leaves the TLS engine.
+3. Client sends `CONNECT host:443`.
+4. Proxy validates the destination against scope and policy, then replies `200`.
+5. Proxy terminates the client TLS using a cached leaf certificate for `host`, signed by the
+   local CA, with SAN/CN set to the requested hostname. Leafs are cached by host and rotated
+   before expiry.
+6. Proxy opens a validated upstream TLS connection (SNI, ALPN `h2`/`http/1.1`). Upstream
+   certificate errors are never disabled.
+7. Decrypted HTTP flows through the HTTP engine and back.
+8. Pinning, mTLS, QUIC, and unsupported clients produce a clear error; they are documented
+   as non-interceptable rather than retried in a loop.
+
+## 7. Event system
+
+Phase 1 uses a typed `AppEvent` enum over a bounded `tokio::sync::broadcast` channel
+(capacity 256). Properties:
+
+- Asynchronous dispatch, multiple subscribers, ordered per subscriber.
+- Slow subscribers receive `Lagged(n)` instead of blocking publishers; the UI reports missed
+  events. No unbounded queue exists.
+- The proxy hot path will use a bounded mpsc for persistence and emit lifecycle/capture
+  events; request bodies never travel through the event bus.
+- IDs are strongly typed (`ProjectId`, later `RequestId`, `FindingId`).
+
+## 8. Storage schema
+
+Phase 1 implements two databases:
+
+Global registry `app.db`:
+
+```sql
+CREATE TABLE projects (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+  path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, last_opened_at TEXT,
+  archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0,1))
+);
+CREATE INDEX idx_projects_last_opened ON projects(last_opened_at DESC);
+```
+
+Project database `project.db`:
+
+```sql
+CREATE TABLE project_metadata (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+```
+
+The planned project schema (later phases) adds `scope_rules`, `http_exchanges`,
+`http_headers`, `http_bodies`, `site_map_entries`, `findings`, `scan_runs`,
+`repeater_collections`, `intruder_attacks`, `auth_profiles`, `plugins`, `notes`, and
+`report_templates`. Large history tables are paginated; bodies above a threshold live in
+files referenced by `http_bodies`, not in row blobs.
+
+Timestamps are RFC 3339 UTC text. Project data directories are created with 0700 mode on
+Unix; database files are set to 0600 after creation. WAL mode is enabled with a busy
+timeout.
+
+## 9. Security boundaries
+
+- Configuration rejects a non-loopback listen address unless `security.allow_remote_bind`
+  is true; the UI does not expose that toggle in Phase 1.
+- Project directories are unique (`<slug>-<uuid8>`) and private; project names cannot
+  escape the projects root.
+- Errors include context; secrets are never logged by Phase 1 code.
+- Plugins and the CA do not exist yet, so there is no host escape surface to sandbox today.
+- The app is offline; the only file access is configuration, logs, and project storage.
+
+## 10. Testing strategy
+
+- Unit tests per crate for identifiers, names, config validation, migrations, and row
+  mapping.
+- Integration tests for the project lifecycle and the worker bridge, using temporary
+  directories and real SQLite files.
+- Security tests: non-loopback config rejection, corrupt database file handling, path
+  traversal names, permission checks on Unix.
+- Later phases: local vulnerable lab containers, wiremock upstreams, fuzz targets for HTTP
+  and TLS boundary parsers, criterion benchmarks for proxy throughput and history search,
+  and fault injection for database recovery.
+- CI runs formatting, Clippy with warnings denied, workspace tests, dependency advisories,
+  and license checks.
+
+## 11. Phase 1 acceptance mapping
+
+| Requirement | Implementation |
+| --- | --- |
+| Cargo workspace | 7 working crates, pinned workspace dependencies |
+| Application bootstrap | `rustsec-app` binary, logging, config load, clean shutdown |
+| Basic GUI | egui project launcher, project overview, settings, status bar |
+| Logging | Private append-only file with level from config |
+| Configuration | TOML load/create/save, validation, atomic private writes |
+| SQLite storage | bundled SQLite, WAL, embedded migrations, global + project DBs |
+| Event system | typed bounded broadcast bus with tests |
+| Project management | create, list, open, rename, close; registry + per-project DB |
+| No fake controls | only implemented actions are rendered |
+| Tests | unit + integration + worker tests; fmt/clippy/test in CI |

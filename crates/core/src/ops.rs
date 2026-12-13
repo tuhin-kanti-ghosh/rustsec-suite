@@ -1,0 +1,208 @@
+use std::{
+    error::Error,
+    sync::mpsc::{Receiver, Sender, SyncSender, TrySendError, channel, sync_channel},
+    thread::{self, JoinHandle},
+};
+
+use rustsec_common::{NewProject, ProjectId, ProjectSummary};
+use rustsec_configuration::{AppConfig, AppPaths};
+use rustsec_event_system::EventBus;
+
+use crate::{CoreError, SuiteCore};
+
+const COMMAND_CAPACITY: usize = 16;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpRequest {
+    ListProjects,
+    CreateProject { name: String, description: String },
+    OpenProject { id: ProjectId },
+    RenameProject { id: ProjectId, name: String },
+    CloseProject { id: ProjectId },
+    SaveConfig { config: AppConfig },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpOutcome {
+    Ready { projects: Vec<ProjectSummary> },
+    Projects { projects: Vec<ProjectSummary> },
+    Created { project: ProjectSummary },
+    Opened { project: ProjectSummary },
+    Renamed { project: ProjectSummary },
+    Closed { project_id: ProjectId },
+    ConfigSaved { config: AppConfig },
+    Failed { message: String },
+    Fatal { message: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SubmitError {
+    #[error("the core is busy; try again")]
+    Busy,
+    #[error("the core worker is not running")]
+    Closed,
+}
+
+/// Serializes commands onto one worker thread and returns outcomes to the UI.
+/// The UI never blocks on SQLite and never touches a database handle.
+#[derive(Debug)]
+pub struct CoreOps {
+    sender: Option<SyncSender<OpRequest>>,
+    receiver: Receiver<OpOutcome>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl CoreOps {
+    pub fn start(paths: AppPaths, config: AppConfig, events: EventBus) -> Result<Self, CoreError> {
+        let (command_tx, command_rx) = sync_channel(COMMAND_CAPACITY);
+        let (outcome_tx, outcome_rx) = channel();
+        let worker = thread::Builder::new()
+            .name("rustsec-core".into())
+            .spawn(move || run_worker(paths, config, events, command_rx, outcome_tx))?;
+        Ok(Self {
+            sender: Some(command_tx),
+            receiver: outcome_rx,
+            worker: Some(worker),
+        })
+    }
+
+    pub fn submit(&self, request: OpRequest) -> Result<(), SubmitError> {
+        let sender = self.sender.as_ref().ok_or(SubmitError::Closed)?;
+        match sender.try_send(request) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => Err(SubmitError::Busy),
+            Err(TrySendError::Disconnected(_)) => Err(SubmitError::Closed),
+        }
+    }
+
+    /// Non-blocking drain of completed outcomes for the current UI frame.
+    pub fn drain(&self) -> Vec<OpOutcome> {
+        self.receiver.try_iter().collect()
+    }
+}
+
+impl Drop for CoreOps {
+    fn drop(&mut self) {
+        self.sender.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+// Owned channel handles keep the worker thread self-contained; borrowing them
+// would require scoped threads for no gain.
+#[allow(clippy::needless_pass_by_value)]
+fn run_worker(
+    paths: AppPaths,
+    config: AppConfig,
+    events: EventBus,
+    commands: Receiver<OpRequest>,
+    outcomes: Sender<OpOutcome>,
+) {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            send(
+                &outcomes,
+                OpOutcome::Fatal {
+                    message: format!("failed to start the core runtime: {error}"),
+                },
+            );
+            return;
+        }
+    };
+
+    let core = match runtime.block_on(SuiteCore::initialize(paths, config, events)) {
+        Ok(core) => core,
+        Err(error) => {
+            send(
+                &outcomes,
+                OpOutcome::Fatal {
+                    message: describe(&error),
+                },
+            );
+            return;
+        }
+    };
+
+    match runtime.block_on(core.list_projects()) {
+        Ok(projects) => {
+            if !send(&outcomes, OpOutcome::Ready { projects }) {
+                return;
+            }
+        }
+        Err(error) => {
+            send(
+                &outcomes,
+                OpOutcome::Fatal {
+                    message: describe(&error),
+                },
+            );
+            return;
+        }
+    }
+
+    while let Ok(request) = commands.recv() {
+        let outcome = runtime.block_on(handle(&core, request));
+        if !send(&outcomes, outcome) {
+            break;
+        }
+    }
+}
+
+fn send(outcomes: &Sender<OpOutcome>, outcome: OpOutcome) -> bool {
+    outcomes.send(outcome).is_ok()
+}
+
+async fn handle(core: &SuiteCore, request: OpRequest) -> OpOutcome {
+    match request {
+        OpRequest::ListProjects => match core.list_projects().await {
+            Ok(projects) => OpOutcome::Projects { projects },
+            Err(error) => failed(&error),
+        },
+        OpRequest::CreateProject { name, description } => {
+            match core.create_project(NewProject { name, description }).await {
+                Ok(project) => OpOutcome::Created { project },
+                Err(error) => failed(&error),
+            }
+        }
+        OpRequest::OpenProject { id } => match core.open_project(id).await {
+            Ok(project) => OpOutcome::Opened { project },
+            Err(error) => failed(&error),
+        },
+        OpRequest::RenameProject { id, name } => match core.rename_project(id, &name).await {
+            Ok(project) => OpOutcome::Renamed { project },
+            Err(error) => failed(&error),
+        },
+        OpRequest::CloseProject { id } => {
+            core.close_project(id);
+            OpOutcome::Closed { project_id: id }
+        }
+        OpRequest::SaveConfig { config } => match core.save_config(config.clone()) {
+            Ok(()) => OpOutcome::ConfigSaved { config },
+            Err(error) => failed(&error),
+        },
+    }
+}
+
+fn failed(error: &CoreError) -> OpOutcome {
+    tracing::error!(error = %error, "core operation failed");
+    OpOutcome::Failed {
+        message: describe(error),
+    }
+}
+
+fn describe(error: &CoreError) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        message.push_str(": ");
+        message.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    message
+}

@@ -1,0 +1,21 @@
+[package]
+name = "rustsec-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+eframe.workspace = true
+egui.workspace = true
+rustsec-common.workspace = true
+rustsec-configuration.workspace = true
+rustsec-core.workspace = true
+rustsec-event-system.workspace = true
+
+[dev-dependencies]
+chrono.workspace = true
+tempfile.workspace = true
