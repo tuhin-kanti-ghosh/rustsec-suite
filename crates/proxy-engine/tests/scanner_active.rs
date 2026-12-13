@@ -64,10 +64,9 @@ fn canned_response(request: &[u8], reflect: bool) -> Vec<u8> {
             && let Some(line) = text.lines().find(|l| l.starts_with("X-Rsec-Probe:"))
         {
             body = line.as_bytes().to_vec();
-            headers.push_str(&format!(
-                "X-Rsec-Probe: {}\r\n",
-                line.trim_start_matches("X-Rsec-Probe:").trim()
-            ));
+            headers.push_str("X-Rsec-Probe: ");
+            headers.push_str(line.trim_start_matches("X-Rsec-Probe:").trim());
+            headers.push_str("\r\n");
         }
     }
     format!("{headers}Content-Length: {}\r\n\r\n", body.len())
