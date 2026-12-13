@@ -560,6 +560,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reads_head_split_across_tiny_fills() {
+        use tokio::io::{AsyncReadExt, BufReader};
+        let data: &[u8] = b"GET /a HTTP/1.1\r\nHost: x\r\n\r\nBODYTAIL";
+        let mut reader = BufReader::with_capacity(3, data);
+        let raw = read_head(&mut reader, MAX_HEAD_BYTES).await.unwrap();
+        assert_eq!(raw, b"GET /a HTTP/1.1\r\nHost: x\r\n\r\n");
+        let mut rest = Vec::new();
+        reader.read_to_end(&mut rest).await.unwrap();
+        assert_eq!(rest, b"BODYTAIL");
+    }
+
+    #[tokio::test]
     async fn oversized_head_is_rejected_with_bytes() {
         let mut head = b"GET / HTTP/1.1\r\nHost: x\r\nX-Pad: ".to_vec();
         head.extend(std::iter::repeat_n(b'a', MAX_HEAD_BYTES));
