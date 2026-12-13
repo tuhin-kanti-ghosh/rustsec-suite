@@ -544,11 +544,20 @@ async fn handle_network(core: &SuiteCore, request: OpRequest) -> OpOutcome {
                 },
                 Err(error) => failed(&error),
             },
-            ScanMode::Active => failed(&CoreError::InvalidRequest(
-                "active scan engine is not available yet".into(),
-            )),
+            ScanMode::Active => match core.start_active_scan(project_id).await {
+                Ok(run_id) => OpOutcome::ScanStarted { project_id, run_id },
+                Err(error) => failed(&error),
+            },
         },
-        OpRequest::ScanStatus | OpRequest::CancelScan => OpOutcome::ScanStatus { status: None },
+        OpRequest::ScanStatus => OpOutcome::ScanStatus {
+            status: core.scan_status(),
+        },
+        OpRequest::CancelScan => {
+            core.cancel_scan();
+            OpOutcome::ScanStatus {
+                status: core.scan_status(),
+            }
+        }
         OpRequest::ListFindings {
             project_id,
             severity,

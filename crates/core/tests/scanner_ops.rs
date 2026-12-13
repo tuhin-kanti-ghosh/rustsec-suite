@@ -175,3 +175,122 @@ fn site_map_groups_and_passive_scan_dedupes() {
     ));
     let _ = HistoryFilter::default();
 }
+
+#[test]
+fn active_scan_records_reflection_finding() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let env = TestEnv::new();
+    let ops = CoreOps::start(
+        env.paths.clone(),
+        env.config_with_free_port(),
+        env.events.clone(),
+    )
+    .unwrap();
+    let project = create_and_open(&ops);
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for _ in 0..8 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            std::thread::spawn(move || {
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                let text = String::from_utf8_lossy(&buf);
+                let body = match text.find("rsecprobe=") {
+                    Some(start) => {
+                        let token: String = text[start + "rsecprobe=".len()..]
+                            .chars()
+                            .take_while(|c| c.is_ascii_alphanumeric())
+                            .collect();
+                        format!("echo {token}")
+                    }
+                    None => "ok".to_string(),
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+            });
+        }
+    });
+
+    // Seed history: GET exchange template + scope rules.
+    runtime_seed(&project, port);
+    ops.submit(OpRequest::AddScopeRule {
+        project_id: project.id,
+        pattern: "127.0.0.1".into(),
+        kind: rustsec_common::ScopeKind::Include,
+    })
+    .unwrap();
+    wait_for(&ops, |o| matches!(o, OpOutcome::ScopeRuleAdded { .. }));
+    ops.submit(OpRequest::SetAllowPrivateTargets {
+        project_id: project.id,
+        allow: true,
+    })
+    .unwrap();
+    wait_for(&ops, |o| {
+        matches!(o, OpOutcome::PrivateTargetsChanged { allow: true, .. })
+    });
+
+    ops.submit(OpRequest::StartScan {
+        project_id: project.id,
+        mode: ScanMode::Active,
+    })
+    .unwrap();
+    wait_for(&ops, |o| matches!(o, OpOutcome::ScanStarted { .. }));
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        ops.submit(OpRequest::ScanStatus).unwrap();
+        let status = wait_for(&ops, |o| matches!(o, OpOutcome::ScanStatus { .. }));
+        let running = match &status {
+            OpOutcome::ScanStatus { status: Some(s) } => s.running,
+            _ => false,
+        };
+        if !running {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "scan did not finish");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    ops.submit(OpRequest::ListFindings {
+        project_id: project.id,
+        severity: None,
+        status: None,
+    })
+    .unwrap();
+    let list = wait_for(&ops, |o| matches!(o, OpOutcome::Findings { .. }));
+    assert!(matches!(list, OpOutcome::Findings { rows, .. }
+        if rows.iter().any(|r| r.check_id == "reflected-probe")));
+}
+
+fn runtime_seed(project: &rustsec_common::ProjectSummary, port: u16) {
+    let mut ex = exchange("/a?x=1", vec![]);
+    ex.host = "127.0.0.1".into();
+    ex.port = port;
+    ex.scheme = "http".into();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let store = ProjectStore::open(&project.path).await.unwrap();
+        store.insert_exchange(&ex).await.unwrap();
+        store.close().await;
+    });
+}

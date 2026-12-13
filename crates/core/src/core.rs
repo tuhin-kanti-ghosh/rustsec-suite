@@ -9,13 +9,16 @@ use chrono::Utc;
 use rustsec_common::{
     BodyRef, CaInfo, CapturedExchange, DirectRequest, ExchangeDetail, ExchangeSummary, Finding,
     FindingId, FindingStatus, HistoryFilter, NewProject, ProjectId, ProjectSummary, ProxyMetrics,
-    ProxyState, RequestId, ScanMode, ScanRun, ScanRunId, ScopeKind, ScopePolicy, ScopeRule,
-    ScopeSpec, Severity, SiteMapNode, create_private_dir, ensure_private_dir,
+    ProxyState, RequestId, ScanMode, ScanRun, ScanRunId, ScanRunStatus, ScopeKind, ScopePolicy,
+    ScopeRule, ScopeSpec, Severity, SiteMapNode, create_private_dir, ensure_private_dir,
     normalize_description, normalize_project_name, slugify,
 };
 use rustsec_configuration::{AppConfig, AppPaths};
 use rustsec_event_system::{AppEvent, EventBus};
-use rustsec_proxy::{IntruderHandle, IntruderRunStatus, IntruderSpec, ProxyHandle, ProxySettings};
+use rustsec_proxy::{
+    IntruderHandle, IntruderRunStatus, IntruderSpec, ProxyHandle, ProxySettings, ScannerHandle,
+    ScannerSpec,
+};
 use rustsec_storage::{GlobalStore, ProjectMetadata, ProjectStore};
 use rustsec_tls::InterceptionAuthority;
 
@@ -53,6 +56,7 @@ pub struct SuiteCore {
     active: RwLock<Option<ActiveProject>>,
     proxy: RwLock<Option<RunningProxy>>,
     intruder: RwLock<Option<IntruderHandle>>,
+    scan: RwLock<Option<ScannerHandle>>,
 }
 
 impl SuiteCore {
@@ -72,6 +76,7 @@ impl SuiteCore {
             active: RwLock::new(None),
             proxy: RwLock::new(None),
             intruder: RwLock::new(None),
+            scan: RwLock::new(None),
         })
     }
 
@@ -156,6 +161,7 @@ impl SuiteCore {
         // Switching projects stops the old proxy and closes its store first.
         self.stop_proxy();
         self.stop_intruder();
+        self.stop_scan();
         self.close_active_store().await;
 
         let summary = self
@@ -635,6 +641,114 @@ impl SuiteCore {
             .set_finding_status(finding_id, status)
             .await?
             .ok_or_else(|| CoreError::InvalidRequest("finding not found".into()))
+    }
+
+    pub async fn start_active_scan(&self, project_id: ProjectId) -> Result<ScanRunId, CoreError> {
+        let summary = self.active_summary(project_id)?;
+        {
+            let guard = self.scan.read().unwrap_or_else(PoisonError::into_inner);
+            if guard.as_ref().is_some_and(|handle| handle.status().running) {
+                return Err(CoreError::Proxy(rustsec_proxy::ProxyError::Runtime(
+                    "a scan is already in progress".into(),
+                )));
+            }
+        }
+        let store = self.active_store(project_id)?;
+        let summaries = store
+            .list_exchanges(&HistoryFilter::default(), 5000, 0)
+            .await?;
+        let mut seen: std::collections::HashSet<(String, String, u16, String)> =
+            std::collections::HashSet::new();
+        let mut templates = Vec::new();
+        for summary in &summaries {
+            if summary.method != "GET" {
+                continue;
+            }
+            let path = summary
+                .target
+                .split('?')
+                .next()
+                .unwrap_or(&summary.target)
+                .to_owned();
+            let key = (
+                summary.scheme.clone(),
+                summary.host.clone(),
+                summary.port,
+                path,
+            );
+            if !seen.insert(key) {
+                continue;
+            }
+            if let Some(detail) = store.exchange(summary.id).await? {
+                templates.push(DirectRequest {
+                    scheme: detail.scheme.clone(),
+                    host: detail.host.clone(),
+                    port: detail.port,
+                    method: detail.request.method.clone(),
+                    origin_form: detail.request.target.clone(),
+                    headers: detail.request.headers.clone(),
+                    body: detail.request.body.captured.clone(),
+                });
+                if templates.len() >= 50 {
+                    break;
+                }
+            }
+        }
+        let rules = store.list_scope_rules().await?;
+        let allow_private_targets = store.metadata().await?.allow_private_targets;
+        let config = self.config();
+        let run_id = ScanRunId::generate();
+        let token: String = run_id
+            .to_string()
+            .replace('-', "")
+            .chars()
+            .take(12)
+            .collect();
+        let spec = ScannerSpec {
+            templates,
+            token,
+            policy: ScopePolicy {
+                rules,
+                allow_private_targets,
+            },
+            settings: rustsec_proxy::DirectSettings {
+                connect_timeout: Duration::from_secs(config.proxy.connection_timeout_secs),
+                request_timeout: Duration::from_secs(config.proxy.request_timeout_secs),
+                capture_limit: config.storage.max_body_bytes,
+                tls_client_config: None,
+            },
+        };
+        let handle =
+            ScannerHandle::start(spec, project_id, summary.path.clone(), run_id, &self.events)?;
+        *self.scan.write().unwrap_or_else(PoisonError::into_inner) = Some(handle);
+        Ok(run_id)
+    }
+
+    pub fn scan_status(&self) -> Option<ScanRunStatus> {
+        self.scan
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(ScannerHandle::status)
+    }
+
+    pub fn cancel_scan(&self) {
+        let guard = self.scan.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(handle) = guard.as_ref() {
+            handle.cancel();
+        }
+    }
+
+    fn stop_scan(&self) {
+        let handle = self
+            .scan
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(handle) = handle {
+            handle.cancel();
+            drop(handle);
+        }
     }
 
     pub fn stop_proxy(&self) -> Option<ProjectId> {

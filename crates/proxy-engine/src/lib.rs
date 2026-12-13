@@ -8,6 +8,7 @@ mod error;
 mod forward;
 mod http;
 mod intruder;
+mod scan_engine;
 mod scanner;
 mod server;
 
@@ -16,5 +17,6 @@ pub use error::ProxyError;
 pub use intruder::{
     IntruderHandle, IntruderRunStatus, IntruderSpec, MARKER, MAX_PAYLOADS, template_has_marker,
 };
+pub use scan_engine::{ScannerHandle, ScannerSpec};
 pub use scanner::analyze_exchange;
 pub use server::{ProxyCounters, ProxyHandle, ProxySettings};
