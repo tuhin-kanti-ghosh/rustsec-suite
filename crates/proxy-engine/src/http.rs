@@ -34,6 +34,9 @@ pub(crate) enum BodyFraming {
     CloseDelimited,
 }
 
+// Independent protocol flags (connect/upgrade/expect/ws) are clearer as
+// separate bools than a bitflags conversion at every call site.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ParsedRequest {
     pub method: String,
@@ -508,6 +511,7 @@ fn websocket_skip_set(headers: &[HeaderField]) -> HashSet<String> {
 
 /// Serializes a WebSocket upgrade request head, preserving the handshake
 /// headers (`Upgrade`, `Connection`, `Sec-WebSocket-*`) and adding nothing.
+#[allow(dead_code)] // used by the forward WS branch (Task 3)
 pub(crate) fn serialize_websocket_request_head(
     method: &str,
     origin_form: &str,
@@ -527,6 +531,7 @@ pub(crate) fn serialize_websocket_request_head(
 
 /// Serializes a 101 WebSocket handshake response, preserving `Upgrade`,
 /// `Connection`, and `Sec-WebSocket-Accept`.
+#[allow(dead_code)] // used by the forward WS branch (Task 3)
 pub(crate) fn serialize_websocket_response_head(
     status: u16,
     version: HttpVersion,
