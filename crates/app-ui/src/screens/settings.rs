@@ -99,12 +99,76 @@ impl SuiteApp {
                 ui.add_space(10.0);
 
                 widgets::card(ui, |ui| {
+                    ui.label(RichText::new("TLS interception").strong());
+                    ui.add_space(4.0);
+                    match &self.ca_info {
+                        None => {
+                            widgets::muted(
+                                ui,
+                                "No local CA generated. HTTPS traffic is tunneled opaquely and cannot be inspected.",
+                            );
+                            ui.add_space(6.0);
+                            if widgets::primary_button(ui, "Generate CA").clicked() {
+                                self.submit(OpRequest::GenerateCa { replace: false });
+                            }
+                        }
+                        Some(info) => {
+                            widgets::mono_muted(ui, format!("Fingerprint {}", info.fingerprint));
+                            widgets::mono_muted(ui, format!("Created {}", info.created_at));
+                            widgets::muted(
+                                ui,
+                                "Install this certificate into your browser or OS trust store to inspect HTTPS. Upstream certificates are always verified.",
+                            );
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                if let Some(pem) = &self.ca_cert_pem
+                                    && ui.button("Copy certificate").clicked()
+                                {
+                                    ui.ctx().copy_text(pem.clone());
+                                }
+                                if self.confirm_ca_replace {
+                                    if ui.button("Confirm replace CA").clicked() {
+                                        self.confirm_ca_replace = false;
+                                        self.submit(OpRequest::GenerateCa { replace: true });
+                                    }
+                                    if ui.button("Cancel").clicked() {
+                                        self.confirm_ca_replace = false;
+                                    }
+                                } else if ui.button("Replace CA...").clicked() {
+                                    self.confirm_ca_replace = true;
+                                }
+                            });
+                            if self.confirm_ca_replace {
+                                ui.colored_label(
+                                    theme::WARNING,
+                                    "Replacing the CA invalidates trust in every client that installed the old certificate.",
+                                );
+                            }
+                        }
+                    }
+                    ui.add_space(8.0);
+                    let mut enabled = self.tls_interception_enabled;
+                    let response = ui.add_enabled(
+                        self.ca_info.is_some(),
+                        egui::Checkbox::new(&mut enabled, "Enable TLS interception"),
+                    );
+                    if response.changed() {
+                        self.submit(OpRequest::SetTlsInterception { enabled });
+                    }
+                    widgets::muted(
+                        ui,
+                        "Applies immediately to the running proxy. Without a CA, HTTPS stays an opaque tunnel.",
+                    );
+                });
+                ui.add_space(10.0);
+
+                widgets::card(ui, |ui| {
                     ui.label(RichText::new("Privacy").strong());
                     widgets::muted(
                         ui,
                         "RustSec Suite runs entirely on this machine. No telemetry, no cloud \
-                         calls, and no background network traffic. Phase 1 does not start the \
-                         proxy or contact any target.",
+                         calls, and no background network traffic. The proxy listener runs \
+                         only while the user starts it.",
                     );
                 });
 

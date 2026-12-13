@@ -92,6 +92,12 @@ impl SuiteApp {
                     exchange.port,
                     exchange.request.target
                 ));
+                if exchange.scheme == "https" && exchange.request.method != "CONNECT" {
+                    widgets::muted(
+                        ui,
+                        "TLS intercepted with the local CA. Heads and bodies below are the decrypted bytes.",
+                    );
+                }
                 ui.add_space(10.0);
 
                 let mut reveal = self.reveal_secrets;

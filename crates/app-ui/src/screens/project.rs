@@ -148,6 +148,9 @@ impl SuiteApp {
                     metrics.bytes_down,
                 ),
             );
+            if self.tls_interception_enabled {
+                widgets::mono_muted(ui, "TLS interception: on (local CA)");
+            }
             if self.proxy_warnings > 0 {
                 widgets::mono_muted(
                     ui,

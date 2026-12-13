@@ -145,6 +145,7 @@ pub struct SuiteApp {
     pub(crate) ca_info: Option<CaInfo>,
     pub(crate) ca_cert_pem: Option<String>,
     pub(crate) tls_interception_enabled: bool,
+    pub(crate) confirm_ca_replace: bool,
     pub(crate) proxy_warnings: usize,
     last_status_poll: Option<Instant>,
     applied_theme: Option<Theme>,
@@ -180,6 +181,7 @@ impl SuiteApp {
             ca_info: None,
             ca_cert_pem: None,
             tls_interception_enabled,
+            confirm_ca_replace: false,
             proxy_warnings: 0,
             last_status_poll: None,
             applied_theme: None,
@@ -287,6 +289,7 @@ impl SuiteApp {
         });
         self.screen = Screen::Settings;
         self.dialog = Dialog::None;
+        self.submit(OpRequest::CaStatus);
     }
 
     pub(crate) fn open_new_project_dialog(&mut self) {
@@ -513,6 +516,7 @@ impl SuiteApp {
                 self.tls_interception_enabled = interception_enabled;
             }
             OpOutcome::CaGenerated { info } => {
+                self.confirm_ca_replace = false;
                 self.ca_info = Some(info);
                 self.set_success("Local CA generated");
             }
@@ -1131,5 +1135,26 @@ mod tests {
             summary: summary("GET", 200),
         });
         assert!(app.history.dirty);
+    }
+
+    #[test]
+    fn ca_outcomes_update_settings_state() {
+        let (_dir, mut app) = app();
+        let info = CaInfo {
+            fingerprint: "ab".repeat(32),
+            created_at: Utc::now(),
+        };
+        app.handle_outcome(OpOutcome::CaStatus {
+            info: Some(info.clone()),
+            interception_enabled: false,
+            certificate_pem: Some("PEM".into()),
+        });
+        assert_eq!(app.ca_info, Some(info));
+        assert_eq!(app.ca_cert_pem.as_deref(), Some("PEM"));
+        assert!(!app.tls_interception_enabled);
+
+        app.handle_outcome(OpOutcome::TlsInterceptionChanged { enabled: true });
+        assert!(app.tls_interception_enabled);
+        assert!(app.config.security.tls_interception_enabled);
     }
 }
