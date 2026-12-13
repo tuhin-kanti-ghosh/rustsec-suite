@@ -389,6 +389,9 @@ async fn run(
                     writer: writer_tx.clone(),
                     capture_sem: Arc::clone(&capture_sem),
                     tls: Arc::clone(&tls),
+                    store: store.clone(),
+                    events: events.clone(),
+                    project_id,
                 };
                 let task_counters = Arc::clone(&counters);
                 let task_cancel = cancel_rx.clone();

@@ -18,8 +18,9 @@ use tokio::{
 use crate::{
     body::{BodyCapture, relay_body},
     http::{
-        HttpError, MAX_HEAD_BYTES, ParsedRequest, extract_partial_request, parse_request,
-        parse_response, read_head, serialize_request_head, serialize_response_head,
+        BodyFraming, HttpError, MAX_HEAD_BYTES, ParsedRequest, extract_partial_request,
+        parse_request, parse_response, read_head, serialize_request_head, serialize_response_head,
+        serialize_websocket_request_head, serialize_websocket_response_head,
     },
     server::{ProxyCounters, ProxySettings, QueuedExchange},
 };
@@ -31,6 +32,9 @@ pub(crate) struct Shared {
     pub(crate) counters: Arc<ProxyCounters>,
     pub(crate) writer: mpsc::Sender<QueuedExchange>,
     pub(crate) capture_sem: Arc<Semaphore>,
+    pub(crate) store: rustsec_storage::ProjectStore,
+    pub(crate) events: rustsec_event_system::EventBus,
+    pub(crate) project_id: rustsec_common::ProjectId,
 }
 
 const STOPPED_ERROR: &str = "proxy stopped";
@@ -338,7 +342,7 @@ where
         }
     };
 
-    if parsed.upgrade && !parsed.is_connect {
+    if parsed.upgrade && !parsed.is_connect && !parsed.websocket_upgrade {
         shared.counters.error_inc();
         let exchange = build_exchange(
             rustsec_common::RequestId::generate(),
@@ -896,6 +900,436 @@ where
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
+async fn forward_websocket<CR, CW, UR, UW>(
+    shared: &Shared,
+    cancel: &mut watch::Receiver<bool>,
+    mut client_r: BufReader<CR>,
+    mut client_w: CW,
+    mut up_r: BufReader<UR>,
+    mut up_w: UW,
+    raw_head: Vec<u8>,
+    parsed: &ParsedRequest,
+    scheme: &str,
+    started_at: DateTime<Utc>,
+    started: Instant,
+    connect_elapsed: Duration,
+) where
+    CR: tokio::io::AsyncRead + Unpin,
+    CW: tokio::io::AsyncWrite + Unpin,
+    UR: tokio::io::AsyncRead + Unpin,
+    UW: tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::AsyncReadExt as _;
+
+    let exchange_id = rustsec_common::RequestId::generate();
+    let captured_request = CapturedRequest {
+        raw_head: raw_head.clone(),
+        method: parsed.method.clone(),
+        target: parsed.origin_form.clone(),
+        version: parsed.version,
+        headers: parsed.headers.clone(),
+        body: empty_body(),
+    };
+    let request_timeout = shared.settings.request_timeout;
+
+    // Handshake request with WS headers preserved.
+    let request_head =
+        serialize_websocket_request_head(&parsed.method, &parsed.origin_form, &parsed.headers);
+    if tokio::time::timeout(request_timeout, up_w.write_all(&request_head))
+        .await
+        .is_err()
+    {
+        shared.counters.error_inc();
+        let exchange = build_exchange(
+            exchange_id,
+            started_at,
+            started,
+            ScopeStatus::InScope,
+            scheme,
+            &parsed.host,
+            parsed.port,
+            captured_request,
+            None,
+            Some(connect_elapsed),
+            None,
+            0,
+            0,
+            Some("send failed: write timed out".into()),
+        );
+        enqueue(shared, exchange, None).await;
+        return;
+    }
+
+    // Response head: accept 101 for WS, skip other 1xx interim, anything
+    // else is a regular HTTP response handled below.
+    let ttfb_start = Instant::now();
+    let (resp_raw, parsed_resp) = loop {
+        let read =
+            tokio::time::timeout(request_timeout, read_head(&mut up_r, MAX_HEAD_BYTES)).await;
+        let raw = match read {
+            Ok(Ok(raw)) => raw,
+            Ok(Err(HttpError::TooLarge(raw) | HttpError::Incomplete(raw))) => {
+                let partial = CapturedResponse {
+                    raw_head: raw,
+                    status: None,
+                    version: None,
+                    headers: Vec::new(),
+                    body: empty_body(),
+                };
+                shared.counters.error_inc();
+                let exchange = build_exchange(
+                    exchange_id,
+                    started_at,
+                    started,
+                    ScopeStatus::InScope,
+                    scheme,
+                    &parsed.host,
+                    parsed.port,
+                    captured_request,
+                    Some(partial),
+                    Some(connect_elapsed),
+                    None,
+                    0,
+                    0,
+                    Some("malformed upstream response".into()),
+                );
+                enqueue(shared, exchange, None).await;
+                let _ = client_w
+                    .write_all(&generated_response(502, "malformed upstream response"))
+                    .await;
+                return;
+            }
+            Ok(Err(_)) => {
+                shared.counters.error_inc();
+                let exchange = build_exchange(
+                    exchange_id,
+                    started_at,
+                    started,
+                    ScopeStatus::InScope,
+                    scheme,
+                    &parsed.host,
+                    parsed.port,
+                    captured_request,
+                    None,
+                    Some(connect_elapsed),
+                    None,
+                    0,
+                    0,
+                    Some("response read failed".into()),
+                );
+                enqueue(shared, exchange, None).await;
+                return;
+            }
+            Err(_) => {
+                shared.counters.error_inc();
+                let exchange = build_exchange(
+                    exchange_id,
+                    started_at,
+                    started,
+                    ScopeStatus::InScope,
+                    scheme,
+                    &parsed.host,
+                    parsed.port,
+                    captured_request,
+                    None,
+                    Some(connect_elapsed),
+                    None,
+                    0,
+                    0,
+                    Some("response head timed out".into()),
+                );
+                enqueue(shared, exchange, None).await;
+                let _ = client_w
+                    .write_all(&generated_response(504, "upstream timeout"))
+                    .await;
+                return;
+            }
+        };
+        match parse_response(&raw, &parsed.method, true) {
+            Ok(resp) if resp.status == 101 => break (raw, resp),
+            Ok(resp) if (100..200).contains(&resp.status) => continue,
+            Ok(resp) => break (raw, resp),
+            Err(_) => {
+                let partial = CapturedResponse {
+                    raw_head: raw,
+                    status: None,
+                    version: None,
+                    headers: Vec::new(),
+                    body: empty_body(),
+                };
+                shared.counters.error_inc();
+                let exchange = build_exchange(
+                    exchange_id,
+                    started_at,
+                    started,
+                    ScopeStatus::InScope,
+                    scheme,
+                    &parsed.host,
+                    parsed.port,
+                    captured_request,
+                    Some(partial),
+                    Some(connect_elapsed),
+                    None,
+                    0,
+                    0,
+                    Some("malformed upstream response".into()),
+                );
+                enqueue(shared, exchange, None).await;
+                let _ = client_w
+                    .write_all(&generated_response(502, "malformed upstream response"))
+                    .await;
+                return;
+            }
+        }
+    };
+    let ttfb = ttfb_start.elapsed();
+
+    if parsed_resp.status != 101 {
+        // Origin declined the upgrade: relay as a regular HTTP response.
+        let response_head = serialize_response_head(
+            parsed_resp.status,
+            parsed_resp.version,
+            &parsed_resp.headers,
+        );
+        if client_w.write_all(&response_head).await.is_err() {
+            shared.counters.error_inc();
+            return;
+        }
+        let mut resp_capture = BodyCapture::new(shared.settings.capture_limit);
+        let mut error: Option<String> = None;
+        match relay_body(
+            &mut up_r,
+            &mut client_w,
+            &parsed_resp.framing,
+            &mut resp_capture,
+            Some(request_timeout),
+        )
+        .await
+        {
+            Ok(n) => shared.counters.add_bytes_down(n),
+            Err(relay_error) => {
+                shared.counters.error_inc();
+                error = Some(format!("response body relay failed: {relay_error}"));
+            }
+        }
+        let response = CapturedResponse {
+            raw_head: resp_raw,
+            status: Some(parsed_resp.status),
+            version: Some(parsed_resp.version),
+            headers: parsed_resp.headers,
+            body: resp_capture.finish(),
+        };
+        let exchange = build_exchange(
+            exchange_id,
+            started_at,
+            started,
+            ScopeStatus::InScope,
+            scheme,
+            &parsed.host,
+            parsed.port,
+            captured_request,
+            Some(response),
+            Some(connect_elapsed),
+            Some(ttfb),
+            0,
+            0,
+            error,
+        );
+        enqueue(shared, exchange, None).await;
+        return;
+    }
+
+    // 101: send the handshake response preserving WS headers, persist the
+    // exchange row now so frame rows can reference it, then relay frames.
+    let response_head =
+        serialize_websocket_response_head(101, parsed_resp.version, &parsed_resp.headers);
+    if client_w.write_all(&response_head).await.is_err() {
+        shared.counters.error_inc();
+        return;
+    }
+    let initial = build_exchange(
+        exchange_id,
+        started_at,
+        started,
+        ScopeStatus::InScope,
+        scheme,
+        &parsed.host,
+        parsed.port,
+        captured_request,
+        Some(CapturedResponse {
+            raw_head: resp_raw,
+            status: Some(101),
+            version: Some(parsed_resp.version),
+            headers: parsed_resp.headers,
+            body: empty_body(),
+        }),
+        Some(connect_elapsed),
+        Some(ttfb),
+        0,
+        0,
+        None,
+    );
+    if let Err(error) = shared.store.insert_exchange(&initial).await {
+        shared.counters.storage_error_inc();
+        tracing::warn!(%error, "failed to store websocket handshake exchange");
+        return;
+    }
+
+    let up_fut = relay_frames(
+        &mut client_r,
+        &mut up_w,
+        rustsec_common::WsDirection::Client,
+        &shared.store,
+        exchange_id,
+        &shared.counters,
+    );
+    let down_fut = relay_frames(
+        &mut up_r,
+        &mut client_w,
+        rustsec_common::WsDirection::Server,
+        &shared.store,
+        exchange_id,
+        &shared.counters,
+    );
+    tokio::pin!(up_fut);
+    tokio::pin!(down_fut);
+    let (mut up_count, mut down_count) = (0u64, 0u64);
+    let (mut up_done, mut down_done) = (false, false);
+    let mut cancelled = false;
+    while !(up_done && down_done) {
+        tokio::select! {
+            biased;
+            () = wait_cancel(cancel) => {
+                cancelled = true;
+                break;
+            }
+            count = &mut up_fut, if !up_done => {
+                up_count = count;
+                up_done = true;
+            }
+            count = &mut down_fut, if !down_done => {
+                down_count = count;
+                down_done = true;
+            }
+        }
+    }
+    shared.counters.add_bytes_up(up_count);
+    shared.counters.add_bytes_down(down_count);
+    let error = if cancelled { Some(STOPPED_ERROR) } else { None };
+    if let Err(store_error) = shared
+        .store
+        .update_exchange_completion(exchange_id, started.elapsed(), up_count, down_count, error)
+        .await
+    {
+        shared.counters.storage_error_inc();
+        tracing::warn!(%store_error, "failed to finalize websocket exchange");
+    }
+    shared
+        .events
+        .emit(rustsec_event_system::AppEvent::ExchangeCaptured {
+            project_id: shared.project_id,
+            summary: initial.summary(),
+        });
+}
+
+/// Relays WebSocket frames in one direction, recording metadata per frame
+/// and streaming payloads verbatim. Returns payload bytes relayed.
+async fn relay_frames<R, W>(
+    reader: &mut R,
+    writer: &mut W,
+    direction: rustsec_common::WsDirection,
+    store: &rustsec_storage::ProjectStore,
+    exchange_id: rustsec_common::RequestId,
+    counters: &Arc<ProxyCounters>,
+) -> u64
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::AsyncReadExt as _;
+
+    let mut total = 0u64;
+    let mut header = [0u8; 2];
+    loop {
+        if reader.read_exact(&mut header).await.is_err() {
+            break;
+        }
+        let fin = header[0] & 0x80 != 0;
+        let opcode = header[0] & 0x0f;
+        let masked = header[1] & 0x80 != 0;
+        let len7 = u64::from(header[1] & 0x7f);
+        let mut prefix = vec![header[0], header[1]];
+        let payload_len = match len7 {
+            126 => {
+                let mut ext = [0u8; 2];
+                if reader.read_exact(&mut ext).await.is_err() {
+                    break;
+                }
+                prefix.extend_from_slice(&ext);
+                u64::from(u16::from_be_bytes(ext))
+            }
+            127 => {
+                let mut ext = [0u8; 8];
+                if reader.read_exact(&mut ext).await.is_err() {
+                    break;
+                }
+                prefix.extend_from_slice(&ext);
+                u64::from_be_bytes(ext)
+            }
+            len => len,
+        };
+        if masked {
+            let mut mask = [0u8; 4];
+            if reader.read_exact(&mut mask).await.is_err() {
+                break;
+            }
+            prefix.extend_from_slice(&mask);
+        }
+        if writer.write_all(&prefix).await.is_err() {
+            break;
+        }
+        let frame = rustsec_common::NewWsFrame {
+            exchange_id,
+            direction,
+            opcode,
+            payload_len,
+            masked,
+            fin,
+        };
+        if let Err(error) = store.insert_ws_frame(&frame).await {
+            counters.storage_error_inc();
+            tracing::warn!(%error, "failed to store websocket frame metadata");
+        }
+        let mut remaining = payload_len;
+        let mut failed = false;
+        while remaining > 0 {
+            let want = usize::try_from(remaining.min(16 * 1024)).unwrap_or(16 * 1024);
+            let mut chunk = vec![0u8; want];
+            match reader.read_exact(&mut chunk).await {
+                Ok(_) => {
+                    if writer.write_all(&chunk).await.is_err() {
+                        failed = true;
+                        break;
+                    }
+                    total += want as u64;
+                    remaining -= want as u64;
+                }
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if failed {
+            break;
+        }
+    }
+    let _ = writer.shutdown().await;
+    total
+}
+
 async fn copy_dir<R, W>(reader: &mut R, writer: &mut W) -> u64
 where
     R: tokio::io::AsyncRead + Unpin,
@@ -1058,6 +1492,28 @@ async fn forward_connected<CR, CW, UR, UW>(
     UR: tokio::io::AsyncRead + Unpin,
     UW: tokio::io::AsyncWrite + Unpin,
 {
+    if parsed.websocket_upgrade
+        && parsed.method == "GET"
+        && matches!(parsed.framing, BodyFraming::None)
+    {
+        forward_websocket(
+            shared,
+            cancel,
+            client_r,
+            client_w,
+            up_r,
+            up_w,
+            raw_head,
+            parsed,
+            scheme,
+            started_at,
+            started,
+            connect_elapsed,
+        )
+        .await;
+        return;
+    }
+
     let request_timeout = shared.settings.request_timeout;
     let mut req_capture = BodyCapture::new(shared.settings.capture_limit);
     let mut resp_capture = BodyCapture::new(shared.settings.capture_limit);

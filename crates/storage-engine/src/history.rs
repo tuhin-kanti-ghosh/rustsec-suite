@@ -235,6 +235,29 @@ impl ProjectStore {
         }))
     }
 
+    /// Updates the completion trailer of an exchange inserted at handshake
+    /// time (WebSocket sessions): duration, byte counts, and final error.
+    pub async fn update_exchange_completion(
+        &self,
+        id: RequestId,
+        duration: std::time::Duration,
+        bytes_sent: u64,
+        bytes_received: u64,
+        error: Option<&str>,
+    ) -> Result<(), StorageError> {
+        sqlx::query(
+            "UPDATE http_exchanges SET duration_ms = ?, bytes_sent = ?, bytes_received = ?, error = ? WHERE id = ?",
+        )
+        .bind(duration_ms(duration))
+        .bind(i64::try_from(bytes_sent).unwrap_or(i64::MAX))
+        .bind(i64::try_from(bytes_received).unwrap_or(i64::MAX))
+        .bind(error)
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     pub async fn clear_history(&self) -> Result<u64, StorageError> {
         let result = sqlx::query("DELETE FROM http_exchanges")
             .execute(&self.pool)
