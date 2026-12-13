@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use eframe::App;
 use egui::{Align, Align2, Key, Layout, RichText};
 use rustsec_common::{
-    ExchangeDetail, ExchangeSummary, HistoryFilter, ProjectSummary, ProxyMetrics, ProxyState,
-    RequestId, ScopeKind, ScopeRule,
+    CaInfo, ExchangeDetail, ExchangeSummary, HistoryFilter, ProjectSummary, ProxyMetrics,
+    ProxyState, RequestId, ScopeKind, ScopeRule,
 };
 use rustsec_configuration::{AppConfig, AppPaths, Theme};
 use rustsec_core::{CoreOps, OpOutcome, OpRequest, SubmitError};
@@ -142,6 +142,9 @@ pub struct SuiteApp {
     pub(crate) scope: ScopeState,
     pub(crate) selected_exchange: Option<Box<ExchangeDetail>>,
     pub(crate) reveal_secrets: bool,
+    pub(crate) ca_info: Option<CaInfo>,
+    pub(crate) ca_cert_pem: Option<String>,
+    pub(crate) tls_interception_enabled: bool,
     pub(crate) proxy_warnings: usize,
     last_status_poll: Option<Instant>,
     applied_theme: Option<Theme>,
@@ -150,6 +153,7 @@ pub struct SuiteApp {
 impl SuiteApp {
     #[must_use]
     pub fn new(config: AppConfig, paths: AppPaths, ops: CoreOps, events: &EventBus) -> Self {
+        let tls_interception_enabled = config.security.tls_interception_enabled;
         Self {
             ops: Some(ops),
             paths,
@@ -173,6 +177,9 @@ impl SuiteApp {
             scope: ScopeState::default(),
             selected_exchange: None,
             reveal_secrets: false,
+            ca_info: None,
+            ca_cert_pem: None,
+            tls_interception_enabled,
             proxy_warnings: 0,
             last_status_poll: None,
             applied_theme: None,
@@ -495,6 +502,28 @@ impl SuiteApp {
                     self.selected_exchange = Some(detail);
                     self.screen = Screen::Exchange;
                 }
+            }
+            OpOutcome::CaStatus {
+                info,
+                interception_enabled,
+                certificate_pem,
+            } => {
+                self.ca_info = info;
+                self.ca_cert_pem = certificate_pem;
+                self.tls_interception_enabled = interception_enabled;
+            }
+            OpOutcome::CaGenerated { info } => {
+                self.ca_info = Some(info);
+                self.set_success("Local CA generated");
+            }
+            OpOutcome::TlsInterceptionChanged { enabled } => {
+                self.tls_interception_enabled = enabled;
+                self.config.security.tls_interception_enabled = enabled;
+                self.set_success(if enabled {
+                    "TLS interception enabled"
+                } else {
+                    "TLS interception disabled"
+                });
             }
             OpOutcome::HistoryCleared {
                 project_id,

@@ -57,6 +57,7 @@ fn starts_on_ephemeral_port_and_stops() {
         env.project_id,
         env.db.clone(),
         policy_include("127.0.0.1"),
+        std::sync::Arc::new(std::sync::RwLock::new(None)),
         &env.events,
     )
     .unwrap();
@@ -77,6 +78,7 @@ fn drop_stops_the_listener() {
             env.project_id,
             env.db.clone(),
             policy_include("127.0.0.1"),
+            std::sync::Arc::new(std::sync::RwLock::new(None)),
             &env.events,
         )
         .unwrap();
@@ -95,6 +97,7 @@ fn occupied_port_reports_bind_failure() {
         env.project_id,
         env.db.clone(),
         policy_include("127.0.0.1"),
+        std::sync::Arc::new(std::sync::RwLock::new(None)),
         &env.events,
     )
     .unwrap_err();

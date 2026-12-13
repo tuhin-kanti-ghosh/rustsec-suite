@@ -12,6 +12,7 @@ use rustsec_common::{
 use rustsec_event_system::EventBus;
 use rustsec_proxy::{ProxyHandle, ProxySettings};
 use rustsec_storage::{ProjectMetadata, ProjectStore};
+use rustsec_tls::InterceptionAuthority;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -79,6 +80,20 @@ pub async fn started_proxy() -> TestEnv {
 }
 
 pub async fn started_proxy_with_policy(policy: Arc<RwLock<ScopePolicy>>) -> TestEnv {
+    started_with(policy, None).await
+}
+
+pub async fn started_proxy_with_interception(
+    policy: Arc<RwLock<ScopePolicy>>,
+    authority: Arc<InterceptionAuthority>,
+) -> TestEnv {
+    started_with(policy, Some(authority)).await
+}
+
+async fn started_with(
+    policy: Arc<RwLock<ScopePolicy>>,
+    authority: Option<Arc<InterceptionAuthority>>,
+) -> TestEnv {
     let dir = private_tempdir();
     let db = dir.path().join("project.db");
     let now = Utc::now();
@@ -103,6 +118,7 @@ pub async fn started_proxy_with_policy(policy: Arc<RwLock<ScopePolicy>>) -> Test
         project_id,
         db.clone(),
         Arc::clone(&policy),
+        Arc::new(RwLock::new(authority)),
         &events,
     )
     .unwrap();

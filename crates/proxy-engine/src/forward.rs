@@ -27,6 +27,7 @@ use crate::{
 pub(crate) struct Shared {
     pub(crate) settings: Arc<ProxySettings>,
     pub(crate) policy: Arc<RwLock<ScopePolicy>>,
+    pub(crate) tls: Arc<RwLock<Option<Arc<rustsec_tls::InterceptionAuthority>>>>,
     pub(crate) counters: Arc<ProxyCounters>,
     pub(crate) writer: mpsc::Sender<QueuedExchange>,
     pub(crate) capture_sem: Arc<Semaphore>,
@@ -504,6 +505,29 @@ async fn handle_connect(
         }
     };
 
+    let tls_authority = shared
+        .tls
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if let Some(authority) = tls_authority {
+        intercept_connect(
+            shared,
+            cancel,
+            client_r,
+            client_w,
+            authority,
+            upstream,
+            request_capture,
+            parsed,
+            started_at,
+            started,
+            connect_elapsed,
+        )
+        .await;
+        return;
+    }
+
     if client_w
         .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
         .await
@@ -571,6 +595,307 @@ async fn handle_connect(
     enqueue(shared, exchange, None).await;
 }
 
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
+async fn intercept_connect(
+    shared: &Shared,
+    cancel: &mut watch::Receiver<bool>,
+    client_r: BufReader<tokio::io::ReadHalf<TcpStream>>,
+    mut client_w: tokio::io::WriteHalf<TcpStream>,
+    authority: Arc<rustsec_tls::InterceptionAuthority>,
+    upstream: TcpStream,
+    request_capture: CapturedRequest,
+    parsed: &ParsedRequest,
+    started_at: DateTime<Utc>,
+    started: Instant,
+    connect_elapsed: Duration,
+) {
+    // Upstream TLS first: failures can still be answered with HTTP errors.
+    let upstream_tls =
+        if let Some(name) = rustsec_tls::InterceptionAuthority::server_name(&parsed.host) {
+            let connector = tokio_rustls::TlsConnector::from(authority.client_config());
+            match tokio::time::timeout(
+                shared.settings.connect_timeout,
+                connector.connect(name, upstream),
+            )
+            .await
+            {
+                Ok(Ok(stream)) => stream,
+                Ok(Err(error)) => {
+                    shared.counters.error_inc();
+                    let detail = format!("upstream TLS failed: {error}");
+                    record_connect_failure(
+                        shared,
+                        request_capture,
+                        parsed,
+                        started_at,
+                        started,
+                        ScopeStatus::InScope,
+                        Some(connect_elapsed),
+                        detail.clone(),
+                    )
+                    .await;
+                    let _ = client_w.write_all(&generated_response(502, &detail)).await;
+                    return;
+                }
+                Err(_) => {
+                    shared.counters.error_inc();
+                    let detail = "upstream TLS failed: timed out".to_owned();
+                    record_connect_failure(
+                        shared,
+                        request_capture,
+                        parsed,
+                        started_at,
+                        started,
+                        ScopeStatus::InScope,
+                        Some(connect_elapsed),
+                        detail.clone(),
+                    )
+                    .await;
+                    let _ = client_w.write_all(&generated_response(504, &detail)).await;
+                    return;
+                }
+            }
+        } else {
+            shared.counters.error_inc();
+            let detail = "upstream TLS failed: invalid server name".to_owned();
+            record_connect_failure(
+                shared,
+                request_capture,
+                parsed,
+                started_at,
+                started,
+                ScopeStatus::InScope,
+                Some(connect_elapsed),
+                detail.clone(),
+            )
+            .await;
+            let _ = client_w.write_all(&generated_response(502, &detail)).await;
+            return;
+        };
+
+    if client_w
+        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+        .await
+        .is_err()
+    {
+        return;
+    }
+
+    // Bytes already buffered past the CONNECT head are the start of the
+    // client's TLS handshake; hand them to the acceptor via PrefixStream.
+    let leftover = client_r.buffer().to_vec();
+    let client_r_half = client_r.into_inner();
+    let prefix_stream = PrefixStream::new(leftover, client_r_half, client_w);
+    let acceptor = tokio_rustls::TlsAcceptor::from(authority.server_config_for(&parsed.host));
+    let client_tls = match tokio::time::timeout(
+        shared.settings.request_timeout,
+        acceptor.accept(prefix_stream),
+    )
+    .await
+    {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(error)) => {
+            shared.counters.error_inc();
+            record_connect_failure(
+                shared,
+                request_capture,
+                parsed,
+                started_at,
+                started,
+                ScopeStatus::InScope,
+                Some(connect_elapsed),
+                format!("client TLS handshake failed: {error}"),
+            )
+            .await;
+            return;
+        }
+        Err(_) => {
+            shared.counters.error_inc();
+            record_connect_failure(
+                shared,
+                request_capture,
+                parsed,
+                started_at,
+                started,
+                ScopeStatus::InScope,
+                Some(connect_elapsed),
+                "client TLS handshake failed: timed out".to_owned(),
+            )
+            .await;
+            return;
+        }
+    };
+
+    let (client_read, mut client_write) = tokio::io::split(client_tls);
+    let (up_read, up_write) = tokio::io::split(upstream_tls);
+    let mut decrypted_r = BufReader::new(client_read);
+    let Some((raw2, parsed2)) = read_and_parse_head(
+        shared,
+        cancel,
+        &mut decrypted_r,
+        &mut client_write,
+        started_at,
+        started,
+    )
+    .await
+    else {
+        return;
+    };
+
+    // Origin-form inner requests carry no authority port; the CONNECT port
+    // governs. Absolute-form inner requests must match host and port.
+    let inner_authority_matches = if parsed2.raw_target.starts_with('/') {
+        parsed2.host == parsed.host
+    } else {
+        parsed2.host == parsed.host && parsed2.port == parsed.port
+    };
+    if parsed2.is_connect || !inner_authority_matches {
+        shared.counters.error_inc();
+        let exchange = build_exchange(
+            rustsec_common::RequestId::generate(),
+            started_at,
+            started,
+            ScopeStatus::Unknown,
+            &parsed2.scheme,
+            &parsed2.host,
+            parsed2.port,
+            CapturedRequest {
+                raw_head: raw2,
+                method: parsed2.method.clone(),
+                target: parsed2.origin_form.clone(),
+                version: parsed2.version,
+                headers: parsed2.headers.clone(),
+                body: empty_body(),
+            },
+            None,
+            Some(connect_elapsed),
+            None,
+            0,
+            0,
+            Some("inner request does not match CONNECT authority".into()),
+        );
+        enqueue(shared, exchange, None).await;
+        let _ = client_write
+            .write_all(&generated_response(
+                400,
+                "inner request does not match CONNECT authority",
+            ))
+            .await;
+        return;
+    }
+
+    let up_r = BufReader::new(up_read);
+    forward_connected(
+        shared,
+        cancel,
+        decrypted_r,
+        client_write,
+        up_r,
+        up_write,
+        raw2,
+        &parsed2,
+        "https",
+        started_at,
+        started,
+        connect_elapsed,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn record_connect_failure(
+    shared: &Shared,
+    request_capture: CapturedRequest,
+    parsed: &ParsedRequest,
+    started_at: DateTime<Utc>,
+    started: Instant,
+    scope: ScopeStatus,
+    connect_elapsed: Option<Duration>,
+    error: String,
+) {
+    let exchange = build_exchange(
+        rustsec_common::RequestId::generate(),
+        started_at,
+        started,
+        scope,
+        &parsed.scheme,
+        &parsed.host,
+        parsed.port,
+        request_capture,
+        None,
+        connect_elapsed,
+        None,
+        0,
+        0,
+        Some(error),
+    );
+    enqueue(shared, exchange, None).await;
+}
+
+/// An async stream whose reads first yield `prefix`, then delegate to `reader`;
+/// writes delegate to `writer`. Used to hand bytes already buffered past the
+/// CONNECT head to the TLS acceptor without losing them.
+struct PrefixStream<R, W> {
+    reader: tokio::io::Chain<std::io::Cursor<Vec<u8>>, R>,
+    writer: W,
+}
+
+impl<R, W> PrefixStream<R, W>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    fn new(prefix: Vec<u8>, reader: R, writer: W) -> Self {
+        use tokio::io::AsyncReadExt as _;
+        Self {
+            reader: std::io::Cursor::new(prefix).chain(reader),
+            writer,
+        }
+    }
+}
+
+impl<R, W> tokio::io::AsyncRead for PrefixStream<R, W>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: Unpin,
+{
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.reader).poll_read(cx, buf)
+    }
+}
+
+impl<R, W> tokio::io::AsyncWrite for PrefixStream<R, W>
+where
+    R: Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.writer).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.writer).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.writer).poll_shutdown(cx)
+    }
+}
+
 async fn copy_dir<R, W>(reader: &mut R, writer: &mut W) -> u64
 where
     R: tokio::io::AsyncRead + Unpin,
@@ -620,7 +945,7 @@ fn connect_failure_parts(failure: &ConnectFailure) -> (u16, String, ScopeStatus)
 async fn exchange_after_head<CR, CW>(
     shared: &Shared,
     cancel: &mut watch::Receiver<bool>,
-    mut client_r: BufReader<CR>,
+    client_r: BufReader<CR>,
     mut client_w: CW,
     raw_head: Vec<u8>,
     parsed: &ParsedRequest,
@@ -693,8 +1018,46 @@ async fn exchange_after_head<CR, CW>(
         }
     };
 
-    let (up_read_half, mut up_w) = tokio::io::split(upstream);
-    let mut up_r = BufReader::new(up_read_half);
+    let (up_read_half, up_w) = tokio::io::split(upstream);
+    let up_r = BufReader::new(up_read_half);
+    forward_connected(
+        shared,
+        cancel,
+        client_r,
+        client_w,
+        up_r,
+        up_w,
+        raw_head,
+        parsed,
+        &parsed.scheme,
+        started_at,
+        started,
+        connect_elapsed,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
+async fn forward_connected<CR, CW, UR, UW>(
+    shared: &Shared,
+    cancel: &mut watch::Receiver<bool>,
+    mut client_r: BufReader<CR>,
+    mut client_w: CW,
+    mut up_r: BufReader<UR>,
+    mut up_w: UW,
+    raw_head: Vec<u8>,
+    parsed: &ParsedRequest,
+    scheme: &str,
+    started_at: DateTime<Utc>,
+    started: Instant,
+    connect_elapsed: Duration,
+) where
+    CR: tokio::io::AsyncRead + Unpin,
+    CW: tokio::io::AsyncWrite + Unpin,
+    UR: tokio::io::AsyncRead + Unpin,
+    UW: tokio::io::AsyncWrite + Unpin,
+{
     let request_timeout = shared.settings.request_timeout;
     let mut req_capture = BodyCapture::new(shared.settings.capture_limit);
     let mut resp_capture = BodyCapture::new(shared.settings.capture_limit);
@@ -717,7 +1080,7 @@ async fn exchange_after_head<CR, CW>(
                 started_at,
                 started,
                 ScopeStatus::InScope,
-                &parsed.scheme,
+                scheme,
                 &parsed.host,
                 parsed.port,
                 captured_request.clone(),
@@ -961,6 +1324,17 @@ async fn exchange_after_head<CR, CW>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn prefix_stream_yields_leftover_bytes_first() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (held, mut peer) = tokio::io::duplex(1024);
+        peer.write_all(b"CD").await.unwrap();
+        let mut stream = super::PrefixStream::new(b"AB".to_vec(), held, tokio::io::sink());
+        let mut out = [0u8; 4];
+        stream.read_exact(&mut out).await.unwrap();
+        assert_eq!(&out, b"ABCD");
+    }
 
     #[test]
     fn generated_response_has_no_fingerprint() {

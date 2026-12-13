@@ -372,11 +372,13 @@ impl SuiteCore {
             capture_slots: 16,
             writer_queue: 64,
         };
+        let handle_tls_slot = Arc::clone(&tls_slot);
         let handle = ProxyHandle::start(
             settings,
             project_id,
             summary.path.clone(),
             Arc::clone(&policy),
+            handle_tls_slot,
             &self.events,
         )?;
         let addr = handle.addr();

@@ -11,6 +11,7 @@ use std::{
 use rustsec_common::{CapturedExchange, ProjectId, ProxyMetrics, ProxyState, ScopePolicy};
 use rustsec_event_system::{AppEvent, EventBus};
 use rustsec_storage::{ProjectStore, StorageError};
+use rustsec_tls::InterceptionAuthority;
 use tokio::{
     net::TcpListener,
     sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
@@ -122,6 +123,7 @@ impl ProxyHandle {
         project_id: ProjectId,
         project_db: PathBuf,
         policy: Arc<std::sync::RwLock<ScopePolicy>>,
+        tls: Arc<std::sync::RwLock<Option<Arc<InterceptionAuthority>>>>,
         events: &EventBus,
     ) -> Result<Self, ProxyError> {
         let fallback_addr = settings.listen;
@@ -155,6 +157,7 @@ impl ProxyHandle {
                     project_id,
                     project_db,
                     policy,
+                    tls,
                     thread_events.clone(),
                     thread_counters,
                     run_state,
@@ -298,6 +301,7 @@ async fn run(
     project_id: ProjectId,
     project_db: PathBuf,
     policy: Arc<std::sync::RwLock<ScopePolicy>>,
+    tls: Arc<std::sync::RwLock<Option<Arc<InterceptionAuthority>>>>,
     events: EventBus,
     counters: Arc<ProxyCounters>,
     state: Arc<Mutex<ProxyState>>,
@@ -384,6 +388,7 @@ async fn run(
                     counters: Arc::clone(&counters),
                     writer: writer_tx.clone(),
                     capture_sem: Arc::clone(&capture_sem),
+                    tls: Arc::clone(&tls),
                 };
                 let task_counters = Arc::clone(&counters);
                 let task_cancel = cancel_rx.clone();
