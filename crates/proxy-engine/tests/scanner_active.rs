@@ -63,12 +63,11 @@ fn canned_response(request: &[u8], reflect: bool) -> Vec<u8> {
         if text.starts_with("TRACE")
             && let Some(line) = text.lines().find(|l| l.starts_with("X-Rsec-Probe:"))
         {
-                body = line.as_bytes().to_vec();
-                headers.push_str(&format!(
-                    "X-Rsec-Probe: {}\r\n",
-                    line.trim_start_matches("X-Rsec-Probe:").trim()
-                ));
-            }
+            body = line.as_bytes().to_vec();
+            headers.push_str(&format!(
+                "X-Rsec-Probe: {}\r\n",
+                line.trim_start_matches("X-Rsec-Probe:").trim()
+            ));
         }
     }
     format!("{headers}Content-Length: {}\r\n\r\n", body.len())
