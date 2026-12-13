@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 use eframe::App;
 use egui::{Align, Align2, Key, Layout, RichText};
 use rustsec_common::{
-    CaInfo, CapturedExchange, ExchangeDetail, ExchangeSummary, HistoryFilter, ProjectSummary,
-    ProxyMetrics, ProxyState, RequestId, ScopeKind, ScopeRule,
+    CaInfo, CapturedExchange, ExchangeDetail, ExchangeSummary, HistoryFilter,
+    IntruderResultSummary, IntruderRunId, ProjectSummary, ProxyMetrics, ProxyState, RequestId,
+    ScopeKind, ScopeRule,
 };
 use rustsec_configuration::{AppConfig, AppPaths, Theme};
 use rustsec_core::{CoreOps, OpOutcome, OpRequest, SubmitError};
@@ -23,6 +24,7 @@ pub(crate) enum Screen {
     Scope,
     Exchange,
     Repeater,
+    Intruder,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -145,6 +147,50 @@ impl Default for RepeaterState {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct IntruderState {
+    pub(crate) scheme_https: bool,
+    pub(crate) host: String,
+    pub(crate) port_text: String,
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) headers_text: String,
+    pub(crate) body_text: String,
+    pub(crate) payloads_text: String,
+    pub(crate) run_id: Option<IntruderRunId>,
+    pub(crate) completed: u32,
+    pub(crate) total: u32,
+    pub(crate) running: bool,
+    pub(crate) rows: Vec<IntruderResultSummary>,
+    pub(crate) status_filter: String,
+    pub(crate) results_loaded_for: Option<IntruderRunId>,
+    pub(crate) last_poll: Option<Instant>,
+}
+
+impl Default for IntruderState {
+    fn default() -> Self {
+        let repeater = RepeaterState::default();
+        Self {
+            scheme_https: repeater.scheme_https,
+            host: repeater.host,
+            port_text: repeater.port_text,
+            method: repeater.method,
+            path: repeater.path,
+            headers_text: repeater.headers_text,
+            body_text: repeater.body_text,
+            payloads_text: String::new(),
+            run_id: None,
+            completed: 0,
+            total: 0,
+            running: false,
+            rows: Vec::new(),
+            status_filter: String::new(),
+            results_loaded_for: None,
+            last_poll: None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct SettingsDraft {
     pub(crate) config: AppConfig,
@@ -186,6 +232,7 @@ pub struct SuiteApp {
     pub(crate) tls_interception_enabled: bool,
     pub(crate) confirm_ca_replace: bool,
     pub(crate) repeater: RepeaterState,
+    pub(crate) intruder: IntruderState,
     pub(crate) proxy_warnings: usize,
     last_status_poll: Option<Instant>,
     applied_theme: Option<Theme>,
@@ -223,6 +270,7 @@ impl SuiteApp {
             tls_interception_enabled,
             confirm_ca_replace: false,
             repeater: RepeaterState::default(),
+            intruder: IntruderState::default(),
             proxy_warnings: 0,
             last_status_poll: None,
             applied_theme: None,
@@ -322,6 +370,7 @@ impl SuiteApp {
         self.proxy_warnings = 0;
         self.last_status_poll = None;
         self.repeater = RepeaterState::default();
+        self.intruder = IntruderState::default();
     }
 
     pub(crate) fn open_repeater_blank(&mut self) {
@@ -363,6 +412,18 @@ impl SuiteApp {
             result: None,
         };
         self.screen = Screen::Repeater;
+    }
+
+    pub(crate) fn copy_repeater_to_intruder(&mut self) {
+        self.intruder.scheme_https = self.repeater.scheme_https;
+        self.intruder.host.clone_from(&self.repeater.host);
+        self.intruder.port_text.clone_from(&self.repeater.port_text);
+        self.intruder.method.clone_from(&self.repeater.method);
+        self.intruder.path.clone_from(&self.repeater.path);
+        self.intruder
+            .headers_text
+            .clone_from(&self.repeater.headers_text);
+        self.intruder.body_text.clone_from(&self.repeater.body_text);
     }
 
     pub(crate) fn open_settings(&mut self) {
@@ -443,9 +504,32 @@ impl SuiteApp {
                     }
                 }
             }
-            AppEvent::IntruderProgress { .. } => {}
-            AppEvent::IntruderFinished { project_id, .. } => {
-                self.push_activity(Some(project_id), "Intruder run finished".to_owned());
+            AppEvent::IntruderProgress {
+                project_id,
+                run_id,
+                completed,
+                total,
+            } => {
+                if self.is_active_project(project_id) && self.intruder.run_id == Some(run_id) {
+                    self.intruder.completed = completed;
+                    self.intruder.total = total;
+                    self.intruder.running = true;
+                }
+            }
+            AppEvent::IntruderFinished {
+                project_id,
+                run_id,
+                error,
+            } => {
+                if self.is_active_project(project_id) {
+                    self.push_activity(Some(project_id), "Intruder run finished".to_owned());
+                    if self.intruder.run_id == Some(run_id) {
+                        self.intruder.running = false;
+                    }
+                    if let Some(error) = error {
+                        self.set_error(error);
+                    }
+                }
             }
             AppEvent::ProxyWarning {
                 project_id,
@@ -616,9 +700,32 @@ impl SuiteApp {
                     "TLS interception disabled"
                 });
             }
-            OpOutcome::IntruderStarted { .. }
-            | OpOutcome::IntruderStatus { .. }
-            | OpOutcome::IntruderResults { .. } => {}
+            OpOutcome::IntruderStarted {
+                project_id,
+                run_id,
+                total,
+            } => {
+                if self.is_active_project(project_id) {
+                    self.intruder.run_id = Some(run_id);
+                    self.intruder.total = total;
+                    self.intruder.completed = 0;
+                    self.intruder.running = true;
+                    self.intruder.rows.clear();
+                    self.intruder.results_loaded_for = None;
+                    self.set_success(format!("Intruder run started ({total} payloads)"));
+                }
+            }
+            OpOutcome::IntruderStatus { status } => {
+                if let Some(status) = status {
+                    self.intruder.run_id = Some(status.run_id);
+                    self.intruder.completed = status.completed;
+                    self.intruder.total = status.total;
+                    self.intruder.running = status.running;
+                }
+            }
+            OpOutcome::IntruderResults { rows, .. } => {
+                self.intruder.rows = rows;
+            }
             OpOutcome::RepeaterSent { exchange, .. } => {
                 self.repeater.result = Some(exchange);
                 self.set_success("Repeater request sent");
@@ -944,6 +1051,7 @@ impl App for SuiteApp {
                 Screen::Scope => self.scope_screen(ui),
                 Screen::Exchange => self.exchange_screen(ui),
                 Screen::Repeater => self.repeater_screen(ui),
+                Screen::Intruder => self.intruder_screen(ui),
             });
 
         self.dialogs(&ctx);
@@ -1267,5 +1375,48 @@ mod tests {
         assert_eq!(app.repeater.path, "/");
         assert!(app.repeater.headers_text.contains("Host: example.com"));
         assert_eq!(app.repeater.body_text, "hello body");
+    }
+
+    #[test]
+    fn intruder_events_and_copy_update_state() {
+        let (_dir, mut app) = app();
+        let project = project("demo");
+        app.handle_outcome(OpOutcome::Opened {
+            project: project.clone(),
+        });
+        app.repeater.host = "api.example.com".into();
+        app.repeater.path = "/x/{{payload}}".into();
+        app.copy_repeater_to_intruder();
+        assert_eq!(app.intruder.host, "api.example.com");
+        assert_eq!(app.intruder.path, "/x/{{payload}}");
+
+        let run_id = rustsec_common::IntruderRunId::generate();
+        app.handle_outcome(OpOutcome::IntruderStarted {
+            project_id: project.id,
+            run_id,
+            total: 3,
+        });
+        assert!(app.intruder.running);
+        app.record_event(AppEvent::IntruderProgress {
+            project_id: project.id,
+            run_id,
+            completed: 2,
+            total: 3,
+        });
+        assert_eq!(app.intruder.completed, 2);
+
+        app.handle_outcome(OpOutcome::IntruderResults {
+            project_id: project.id,
+            run_id,
+            rows: vec![rustsec_common::IntruderResultSummary {
+                exchange_id: None,
+                payload: "a".into(),
+                status: Some(200),
+                response_length: 5,
+                duration_ms: 3,
+                error: None,
+            }],
+        });
+        assert_eq!(app.intruder.rows.len(), 1);
     }
 }

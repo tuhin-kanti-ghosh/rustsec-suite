@@ -129,6 +129,9 @@ impl SuiteApp {
                     if ui.button("Repeater").clicked() {
                         self.open_repeater_blank();
                     }
+                    if ui.button("Intruder").clicked() {
+                        self.screen = crate::app::Screen::Intruder;
+                    }
                     if ui.button("Scope").clicked() {
                         self.open_scope();
                     }

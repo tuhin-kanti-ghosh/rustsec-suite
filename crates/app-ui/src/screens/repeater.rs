@@ -11,7 +11,7 @@ use crate::{
     theme, widgets,
 };
 
-fn parse_header_lines(text: &str) -> Result<Vec<HeaderField>, String> {
+pub(crate) fn parse_header_lines(text: &str) -> Result<Vec<HeaderField>, String> {
     let mut headers = Vec::new();
     for (index, line) in text.lines().enumerate() {
         let line = line.trim();
@@ -171,6 +171,10 @@ impl SuiteApp {
                         }
                         if ui.button("Reset").clicked() {
                             self.repeater = crate::app::RepeaterState::default();
+                        }
+                        if ui.button("Send to Intruder").clicked() {
+                            self.copy_repeater_to_intruder();
+                            self.screen = crate::app::Screen::Intruder;
                         }
                     });
                 });
