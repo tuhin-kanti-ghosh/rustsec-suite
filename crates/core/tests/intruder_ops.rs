@@ -75,7 +75,7 @@ fn poll_until_finished(ops: &CoreOps) {
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     loop {
         ops.submit(OpRequest::IntruderStatus).unwrap();
-        let status = wait_for(&ops, |o| matches!(o, OpOutcome::IntruderStatus { .. }));
+        let status = wait_for(ops, |o| matches!(o, OpOutcome::IntruderStatus { .. }));
         let running = match &status {
             OpOutcome::IntruderStatus { status: Some(s) } => s.running,
             OpOutcome::IntruderStatus { status: None } => false,
