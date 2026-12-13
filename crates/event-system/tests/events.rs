@@ -76,3 +76,51 @@ fn subscriber_count_tracks_receivers() {
     drop(second);
     assert_eq!(bus.subscriber_count(), 0);
 }
+
+#[test]
+fn proxy_events_clone_and_deliver() {
+    use chrono::Utc;
+    use rustsec_common::{ExchangeSummary, ProjectId, ProxyState, RequestId, ScopeStatus};
+    use std::time::Duration;
+
+    let bus = EventBus::new(16);
+    let mut sub = bus.subscription();
+    let project_id = ProjectId::generate();
+    let addr: std::net::SocketAddr = "127.0.0.1:8080".parse().unwrap();
+    bus.emit(AppEvent::ProxyStateChanged {
+        project_id,
+        state: ProxyState::Running { addr },
+    });
+    bus.emit(AppEvent::ExchangeCaptured {
+        project_id,
+        summary: ExchangeSummary {
+            id: RequestId::generate(),
+            started_at: Utc::now(),
+            method: "GET".into(),
+            scheme: "http".into(),
+            host: "example.com".into(),
+            port: 80,
+            target: "/".into(),
+            status: Some(200),
+            duration: Duration::from_millis(1),
+            bytes_sent: 0,
+            bytes_received: 0,
+            scope: ScopeStatus::InScope,
+            truncated: false,
+            error: None,
+        },
+    });
+    bus.emit(AppEvent::ProxyWarning {
+        project_id,
+        message: "storage failed".into(),
+    });
+    assert!(matches!(
+        sub.try_recv(),
+        Ok(AppEvent::ProxyStateChanged { .. })
+    ));
+    assert!(matches!(
+        sub.try_recv(),
+        Ok(AppEvent::ExchangeCaptured { .. })
+    ));
+    assert!(matches!(sub.try_recv(), Ok(AppEvent::ProxyWarning { .. })));
+}

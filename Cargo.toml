@@ -6,6 +6,7 @@ members = [
     "crates/configuration",
     "crates/storage-engine",
     "crates/core",
+    "crates/proxy-engine",
     "crates/app-ui",
     "crates/app",
 ]
@@ -22,12 +23,16 @@ rustsec-event-system = { path = "crates/event-system" }
 rustsec-configuration = { path = "crates/configuration" }
 rustsec-storage = { path = "crates/storage-engine" }
 rustsec-core = { path = "crates/core" }
+rustsec-proxy = { path = "crates/proxy-engine" }
 rustsec-ui = { path = "crates/app-ui" }
 
 anyhow = "1.0.105"
 chrono = { version = "0.4.46", features = ["serde"] }
 directories = "6.0.0"
 eframe = "0.38.0"
+httparse = "1.10"
+http = "1"
+sha2 = "0.10"
 egui = "0.38.0"
 serde = { version = "1.0.230", features = ["derive"] }
 sqlx = { version = "0.9.1", default-features = false, features = [
@@ -38,7 +43,7 @@ sqlx = { version = "0.9.1", default-features = false, features = [
     "macros",
 ] }
 thiserror = "2.0.21"
-tokio = { version = "1.54.2", features = ["rt", "macros", "sync", "time"] }
+tokio = { version = "1.54.2", features = ["rt", "macros", "sync", "time", "net", "io-util"] }
 toml = "1.2.3"
 tracing = "0.1.44"
 tracing-appender = "0.2.5"

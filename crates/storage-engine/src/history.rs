@@ -22,6 +22,10 @@ impl ProjectStore {
     pub async fn insert_exchange(&self, exchange: &CapturedExchange) -> Result<(), StorageError> {
         let mut tx = self.pool.begin().await?;
         let (status_code, response_version, response_head) = match &exchange.response {
+            // CONNECT tunnels store no origin head; a cleanly finished tunnel is a 200.
+            None if exchange.request.method == "CONNECT" && exchange.error.is_none() => {
+                (Some(200), None, None)
+            }
             None => (None, None, None),
             Some(response) => (
                 response.status.map(i32::from),

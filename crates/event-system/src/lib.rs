@@ -4,7 +4,7 @@
 //! large payloads are persisted and referenced by id instead. Slow subscribers
 //! observe `Lagged` rather than applying backpressure to publishers.
 
-use rustsec_common::ProjectId;
+use rustsec_common::{ExchangeSummary, ProjectId, ProxyState};
 use tokio::sync::broadcast;
 
 pub const DEFAULT_CAPACITY: usize = 256;
@@ -40,11 +40,34 @@ impl EventSubscription {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppEvent {
-    ProjectCreated { project_id: ProjectId, name: String },
-    ProjectOpened { project_id: ProjectId, name: String },
-    ProjectRenamed { project_id: ProjectId, name: String },
-    ProjectClosed { project_id: ProjectId },
+    ProjectCreated {
+        project_id: ProjectId,
+        name: String,
+    },
+    ProjectOpened {
+        project_id: ProjectId,
+        name: String,
+    },
+    ProjectRenamed {
+        project_id: ProjectId,
+        name: String,
+    },
+    ProjectClosed {
+        project_id: ProjectId,
+    },
     ConfigurationSaved,
+    ProxyStateChanged {
+        project_id: ProjectId,
+        state: ProxyState,
+    },
+    ExchangeCaptured {
+        project_id: ProjectId,
+        summary: ExchangeSummary,
+    },
+    ProxyWarning {
+        project_id: ProjectId,
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone)]
