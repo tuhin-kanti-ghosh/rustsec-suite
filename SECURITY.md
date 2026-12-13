@@ -9,6 +9,7 @@
 | `0.3.x` (Phase 3) | Supported for security reports |
 | `0.4.x` (Phase 4) | Supported for security reports |
 | `0.5.x` (Phase 5) | Supported for security reports |
+| `0.6.x` (Phase 6) | Supported for security reports |
 
 ## Reporting a vulnerability
 
@@ -42,6 +43,19 @@ Intruder runs are user-initiated payload fuzzing against in-scope targets.
   a time per project; cancellation and project switches finalize the run row.
 - Payload strings are stored with results in the project database (same
   plaintext-at-rest posture as captures).
+
+## Phase 6 posture
+
+Scanner findings are observations, not verdicts: evidence text states exactly
+what was observed, severities are conservative, and triage status (including
+false positive) is stored per finding.
+
+- Passive scans send no traffic. Active scans send only additive probes
+  (query token, Origin header, TRACE with token header) from latest GET
+  templates, capped at 50 targets, through the same scope-checked direct
+  engine; every probe is a recorded `scanner` exchange.
+- Findings dedupe per check+target while open/acknowledged; re-scans do not
+  pile up duplicates.
 
 ## Phase 3 posture
 

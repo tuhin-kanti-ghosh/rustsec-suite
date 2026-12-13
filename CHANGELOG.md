@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic
 versioning.
 
+## [0.6.0] - 2026-12-14
+
+### Added
+
+- Site map derived from captured history (hosts/paths with counts and last
+  status), shown on the Target screen.
+- Scanner: eight passive checks over captured responses (CSP/HSTS/XCTO/frame
+  protection, cookie flags, CORS wildcard, Server banner, Referrer-Policy)
+  plus three active probes (query reflection, CORS origin reflection, TRACE)
+  run by a cancellable background engine. Findings persist with dedupe and
+  triage statuses; scan runs are recorded.
+
 ## [0.5.0] - 2026-12-14
 
 ### Added

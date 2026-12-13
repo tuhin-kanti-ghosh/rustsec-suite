@@ -1,6 +1,6 @@
 # RustSec Suite — Architecture Overview
 
-Status: Phase 5 implemented (proxy, scope, history, CONNECT, TLS interception, Repeater, Intruder). This document describes
+Status: Phase 6 implemented (proxy, scope, history, CONNECT, TLS interception, Repeater, Intruder, Scanner). This document describes
 the target architecture and the decisions Phases 1-2 fix. Features described for later
 phases are explicitly marked as designed, not implemented.
 
@@ -183,6 +183,12 @@ persisting `intruder_runs`/`intruder_results` (migration `0004`) alongside the
 `source = intruder` exchanges. Cancellation aborts in-flight sends and
 finalizes the run row; dropping the handle (project switch/close/window
 close) follows the same path.
+
+Phase 6 notes: the site map is derived from exchanges on demand (no stored
+table); passive checks are pure functions over detail-loaded exchanges;
+active probes run on a scanner engine thread through `send_direct`
+(`source = scanner`), capped at 50 GET templates. Findings dedupe on
+check+target among open/acknowledged rows (migration `0005`).
 
 ## 6. TLS interception workflow (Phase 3 implemented)
 
