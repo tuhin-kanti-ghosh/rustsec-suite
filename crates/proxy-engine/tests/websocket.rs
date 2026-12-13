@@ -12,6 +12,7 @@ use tokio::{
 };
 
 /// Minimal WS origin: handshake then echo every frame back unmasked.
+#[allow(clippy::too_many_lines)]
 async fn spawn_ws_origin() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
