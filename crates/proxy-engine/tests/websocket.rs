@@ -103,7 +103,9 @@ async fn spawn_ws_origin() -> u16 {
                         frame.push(u8::try_from(payload.len()).unwrap_or(0));
                     } else {
                         frame.push(126u8);
-                        frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+                        frame.extend_from_slice(
+                            &u16::try_from(payload.len()).unwrap_or(0).to_be_bytes(),
+                        );
                     }
                     frame.extend_from_slice(&payload);
                     if stream.write_all(&frame).await.is_err() {
@@ -120,10 +122,10 @@ fn masked_frame(fin_opcode: u8, payload: &[u8]) -> Vec<u8> {
     let mask = [0x37, 0xfa, 0x21, 0x3d];
     let mut frame = vec![fin_opcode];
     if payload.len() < 126 {
-        frame.push(0x80 | payload.len() as u8);
+        frame.push(0x80 | u8::try_from(payload.len()).unwrap_or(0));
     } else {
-        frame.push(0x80 | 126);
-        frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        frame.push(0x80 | 0x7e);
+        frame.extend_from_slice(&u16::try_from(payload.len()).unwrap_or(0).to_be_bytes());
     }
     frame.extend_from_slice(&mask);
     frame.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
