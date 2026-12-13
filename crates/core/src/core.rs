@@ -879,7 +879,7 @@ impl SuiteCore {
                     && *name != ".."
                     && !name.contains('/')
                     && !name.contains('\\')
-                    && name.ends_with(".wasm")
+                    && name.to_ascii_lowercase().ends_with(".wasm")
             })
             .ok_or_else(|| {
                 CoreError::InvalidRequest("plugin filename must be a plain .wasm file".into())
