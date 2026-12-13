@@ -17,4 +17,6 @@ pub enum StorageError {
     AlreadyExists(PathBuf),
     #[error("path is not valid UTF-8: {0}")]
     NonUtf8Path(PathBuf),
+    #[error("duplicate {context}")]
+    Duplicate { context: &'static str },
 }

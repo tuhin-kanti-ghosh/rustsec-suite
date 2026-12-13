@@ -21,6 +21,7 @@ fn metadata() -> ProjectMetadata {
         description: "a project".into(),
         created_at: now,
         updated_at: now,
+        allow_private_targets: false,
     }
 }
 
@@ -99,4 +100,36 @@ async fn rename_without_metadata_is_corrupt() {
     assert!(matches!(error, StorageError::CorruptData { .. }));
     let error = store.metadata().await.unwrap_err();
     assert!(matches!(error, StorageError::CorruptData { .. }));
+}
+
+async fn open_store() -> (tempfile::TempDir, ProjectStore, ProjectMetadata) {
+    let dir = private_tempdir();
+    let path = dir.path().join("project.db");
+    let meta = metadata();
+    let store = ProjectStore::create(&path, &meta).await.unwrap();
+    (dir, store, meta)
+}
+
+#[tokio::test]
+async fn scope_rules_persist_and_reject_duplicates() {
+    use rustsec_common::{ScopeKind, ScopeSpec};
+
+    let (_dir, store, _meta) = open_store().await;
+    let spec = ScopeSpec::parse("*.example.com:443", ScopeKind::Include).unwrap();
+    let rule = store.add_scope_rule(spec.clone()).await.unwrap();
+    assert_eq!(store.list_scope_rules().await.unwrap(), vec![rule.clone()]);
+    assert!(matches!(
+        store.add_scope_rule(spec).await,
+        Err(StorageError::Duplicate { .. })
+    ));
+    assert!(store.delete_scope_rule(rule.id).await.unwrap());
+    assert!(store.list_scope_rules().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn private_target_flag_roundtrips() {
+    let (_dir, store, _meta) = open_store().await;
+    assert!(!store.metadata().await.unwrap().allow_private_targets);
+    store.set_allow_private_targets(true).await.unwrap();
+    assert!(store.metadata().await.unwrap().allow_private_targets);
 }

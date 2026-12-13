@@ -134,6 +134,7 @@ async fn registry_and_database_id_mismatch_is_an_error() {
         description: String::new(),
         created_at: now,
         updated_at: now,
+        allow_private_targets: false,
     };
     let store = ProjectStore::create(&directory.join(PROJECT_DB_FILE), &other_metadata)
         .await

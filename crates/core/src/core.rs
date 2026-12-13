@@ -89,6 +89,7 @@ impl SuiteCore {
             description: description.clone(),
             created_at: now,
             updated_at: now,
+            allow_private_targets: false,
         };
         let store = match ProjectStore::create(&path, &metadata).await {
             Ok(store) => store,

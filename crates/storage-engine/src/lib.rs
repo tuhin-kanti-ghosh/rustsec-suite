@@ -2,6 +2,7 @@
 
 mod error;
 mod global;
+mod history;
 mod pool;
 mod project;
 mod time;
