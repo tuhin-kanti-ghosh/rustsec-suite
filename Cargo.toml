@@ -7,6 +7,7 @@ members = [
     "crates/storage-engine",
     "crates/core",
     "crates/proxy-engine",
+    "crates/plugin-engine",
     "crates/tls-engine",
     "crates/app-ui",
     "crates/app",
@@ -25,6 +26,7 @@ rustsec-configuration = { path = "crates/configuration" }
 rustsec-storage = { path = "crates/storage-engine" }
 rustsec-core = { path = "crates/core" }
 rustsec-proxy = { path = "crates/proxy-engine" }
+rustsec-plugins = { path = "crates/plugin-engine" }
 rustsec-tls = { path = "crates/tls-engine" }
 rustsec-ui = { path = "crates/app-ui" }
 
@@ -56,6 +58,9 @@ tracing = "0.1.44"
 tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
 uuid = { version = "1.29.3", features = ["v4"] }
+serde_json = "1"
+wasmtime = "24"
+wasmtime-wasi = "24"
 
 # Dev
 tempfile = "3.27.0"
