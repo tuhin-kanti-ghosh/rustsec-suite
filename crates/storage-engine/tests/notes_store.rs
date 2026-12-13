@@ -95,7 +95,8 @@ fn finding() -> Finding {
 }
 
 fn note(parent: NoteParent, body: &str) -> Note {
-    let now = Utc::now();
+    // Storage keeps millisecond precision (RFC3339 millis timestamps).
+    let now = chrono::DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).unwrap();
     Note {
         id: NoteId::generate(),
         parent,
