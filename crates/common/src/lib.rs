@@ -17,7 +17,7 @@ pub use project::{
     MAX_DESCRIPTION_CHARS, MAX_NAME_CHARS, NameError, NewProject, ProjectSummary,
     normalize_description, normalize_project_name, slugify,
 };
-pub use proxy::{ProxyMetrics, ProxyState};
+pub use proxy::{CaInfo, ProxyMetrics, ProxyState};
 pub use scope::{
     ScopeBlock, ScopeError, ScopeKind, ScopePolicy, ScopeRule, ScopeSpec, is_restricted_address,
     normalize_host,

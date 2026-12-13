@@ -1,5 +1,7 @@
 use std::net::SocketAddr;
 
+use chrono::{DateTime, Utc};
+
 /// Current state of the local proxy listener.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProxyState {
@@ -57,4 +59,12 @@ mod tests {
             }
         );
     }
+}
+
+/// Identity and creation time of the local TLS interception CA.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaInfo {
+    /// Lowercase hex SHA-256 of the DER certificate.
+    pub fingerprint: String,
+    pub created_at: DateTime<Utc>,
 }
