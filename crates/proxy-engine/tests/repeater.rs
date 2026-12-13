@@ -9,12 +9,10 @@ use std::{
     time::Duration,
 };
 
-use rustsec_common::{
-    DirectRequest, HeaderField, ScopeKind, ScopePolicy, ScopeStatus, TrafficSource,
-};
+use rustsec_common::{DirectRequest, HeaderField, ScopeStatus, TrafficSource};
 use rustsec_proxy::{DirectSettings, send_direct};
 use rustsec_tls::{InterceptionAuthority, generate_ca};
-use support::{policy_include, private_tempdir, rule};
+use support::{policy_include, private_tempdir};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -61,7 +59,7 @@ async fn spawn_recording_origin(response: &[u8]) -> (u16, Arc<Mutex<Vec<u8>>>, A
             let mut buf = vec![0u8; 8192];
             loop {
                 match timeout(Duration::from_millis(300), stream.read(&mut buf)).await {
-                    Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+                    Ok(Ok(0) | Err(_)) | Err(_) => break,
                     Ok(Ok(n)) => sink.lock().unwrap().extend_from_slice(&buf[..n]),
                 }
             }
@@ -77,7 +75,8 @@ async fn plain_get_round_trips_and_captures() {
     let (port, received, _) =
         spawn_recording_origin(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello").await;
     let policy = policy_include("127.0.0.1");
-    let exchange = send_direct(&request_to(port), &policy.read().unwrap(), &settings())
+    let snapshot = policy.read().unwrap().clone();
+    let exchange = send_direct(&request_to(port), &snapshot, &settings())
         .await
         .unwrap();
     assert_eq!(exchange.source, TrafficSource::Repeater);
@@ -116,9 +115,8 @@ async fn post_body_and_stale_framing_are_normalized() {
         value: b"chunked".to_vec(),
     });
     let policy = policy_include("127.0.0.1");
-    let exchange = send_direct(&req, &policy.read().unwrap(), &settings())
-        .await
-        .unwrap();
+    let snapshot = policy.read().unwrap().clone();
+    let exchange = send_direct(&req, &snapshot, &settings()).await.unwrap();
     assert_eq!(exchange.response.unwrap().status, Some(201));
     let wire = received.lock().unwrap().clone();
     let text = String::from_utf8_lossy(&wire);
@@ -136,7 +134,8 @@ async fn out_of_scope_records_and_sends_nothing() {
     let (port, _received, accepted) =
         spawn_recording_origin(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await;
     let policy = policy_include("example.com");
-    let exchange = send_direct(&request_to(port), &policy.read().unwrap(), &settings())
+    let snapshot = policy.read().unwrap().clone();
+    let exchange = send_direct(&request_to(port), &snapshot, &settings())
         .await
         .unwrap();
     assert_eq!(exchange.scope, ScopeStatus::OutOfScope);
@@ -149,7 +148,8 @@ async fn out_of_scope_records_and_sends_nothing() {
 async fn private_block_is_in_scope_without_opt_in() {
     let policy = policy_include("127.0.0.1");
     policy.write().unwrap().allow_private_targets = false;
-    let exchange = send_direct(&request_to(9), &policy.read().unwrap(), &settings())
+    let snapshot = policy.read().unwrap().clone();
+    let exchange = send_direct(&request_to(9), &snapshot, &settings())
         .await
         .unwrap();
     assert_eq!(exchange.scope, ScopeStatus::InScope);
@@ -165,7 +165,8 @@ async fn private_block_is_in_scope_without_opt_in() {
 #[tokio::test]
 async fn connect_refused_is_recorded() {
     let policy = policy_include("127.0.0.1");
-    let exchange = send_direct(&request_to(1), &policy.read().unwrap(), &settings())
+    let snapshot = policy.read().unwrap().clone();
+    let exchange = send_direct(&request_to(1), &snapshot, &settings())
         .await
         .unwrap();
     assert!(
@@ -184,7 +185,8 @@ async fn connect_refused_is_recorded() {
 async fn malformed_origin_head_is_retained() {
     let (port, _, _) = spawn_recording_origin(b"HTTP/1.1 200 OK\r\nBroken-Header\r\n\r\n").await;
     let policy = policy_include("127.0.0.1");
-    let exchange = send_direct(&request_to(port), &policy.read().unwrap(), &settings())
+    let snapshot = policy.read().unwrap().clone();
+    let exchange = send_direct(&request_to(port), &snapshot, &settings())
         .await
         .unwrap();
     let partial = exchange.response.expect("partial head retained");
@@ -201,11 +203,8 @@ async fn validation_errors_record_nothing() {
     let policy = policy_include("127.0.0.1");
     let mut req = request_to(8080);
     req.origin_form = "no-leading-slash".into();
-    assert!(
-        send_direct(&req, &policy.read().unwrap(), &settings())
-            .await
-            .is_err()
-    );
+    let snapshot = policy.read().unwrap().clone();
+    assert!(send_direct(&req, &snapshot, &settings()).await.is_err());
 }
 
 #[tokio::test]
@@ -227,9 +226,8 @@ async fn silent_origin_times_out_and_is_recorded() {
     let mut s = settings();
     s.request_timeout = Duration::from_millis(300);
     let started = std::time::Instant::now();
-    let exchange = send_direct(&request_to(port), &policy.read().unwrap(), &s)
-        .await
-        .unwrap();
+    let snapshot = policy.read().unwrap().clone();
+    let exchange = send_direct(&request_to(port), &snapshot, &s).await.unwrap();
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(
         exchange
@@ -257,7 +255,7 @@ async fn spawn_tls_origin_for_repeater() -> (u16, Vec<u8>) {
                 let mut buf = vec![0u8; 8192];
                 loop {
                     match timeout(Duration::from_millis(300), tls.read(&mut buf)).await {
-                        Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+                        Ok(Ok(0) | Err(_)) | Err(_) => break,
                         Ok(Ok(_)) => {}
                     }
                 }
@@ -296,9 +294,8 @@ async fn https_round_trip_with_test_config() {
     let policy = policy_include("127.0.0.1");
     let mut s = settings();
     s.tls_client_config = Some(client_config_trusting(&ca_der));
-    let exchange = send_direct(&req, &policy.read().unwrap(), &s)
-        .await
-        .unwrap();
+    let snapshot = policy.read().unwrap().clone();
+    let exchange = send_direct(&req, &snapshot, &s).await.unwrap();
     assert_eq!(exchange.scheme, "https");
     assert_eq!(exchange.response.unwrap().status, Some(200));
 }
@@ -310,9 +307,8 @@ async fn https_untrusted_origin_is_recorded() {
     req.scheme = "https".into();
     let policy = policy_include("127.0.0.1");
     // No override: native roots must reject the test CA.
-    let exchange = send_direct(&req, &policy.read().unwrap(), &settings())
-        .await
-        .unwrap();
+    let snapshot = policy.read().unwrap().clone();
+    let exchange = send_direct(&req, &snapshot, &settings()).await.unwrap();
     assert!(exchange.response.is_none());
     assert!(
         exchange
