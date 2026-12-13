@@ -54,7 +54,6 @@ async fn spawn_ws_origin() -> u16 {
                         match timeout(Duration::from_secs(5), stream.read(&mut buf)).await {
                             Ok(Ok(0) | Err(_)) | Err(_) => return,
                             Ok(Ok(n)) => pending.extend_from_slice(&buf[..n]),
-                            Err(_) => return,
                         }
                     }
                     let b0 = pending[0];
@@ -67,7 +66,6 @@ async fn spawn_ws_origin() -> u16 {
                             match timeout(Duration::from_secs(5), stream.read(&mut buf)).await {
                                 Ok(Ok(0) | Err(_)) | Err(_) => return,
                                 Ok(Ok(n)) => pending.extend_from_slice(&buf[..n]),
-                                Err(_) => return,
                             }
                         }
                         len = u64::from(u16::from_be_bytes([pending[2], pending[3]]));
@@ -79,7 +77,6 @@ async fn spawn_ws_origin() -> u16 {
                         match timeout(Duration::from_secs(5), stream.read(&mut buf)).await {
                             Ok(Ok(0) | Err(_)) | Err(_) => return,
                             Ok(Ok(n)) => pending.extend_from_slice(&buf[..n]),
-                            Err(_) => return,
                         }
                     }
                     let mask = if masked {
