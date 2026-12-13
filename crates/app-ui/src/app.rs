@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use eframe::App;
 use egui::{Align, Align2, Key, Layout, RichText};
 use rustsec_common::{
-    CaInfo, ExchangeDetail, ExchangeSummary, HistoryFilter, ProjectSummary, ProxyMetrics,
-    ProxyState, RequestId, ScopeKind, ScopeRule,
+    CaInfo, CapturedExchange, ExchangeDetail, ExchangeSummary, HistoryFilter, ProjectSummary,
+    ProxyMetrics, ProxyState, RequestId, ScopeKind, ScopeRule,
 };
 use rustsec_configuration::{AppConfig, AppPaths, Theme};
 use rustsec_core::{CoreOps, OpOutcome, OpRequest, SubmitError};
@@ -22,6 +22,7 @@ pub(crate) enum Screen {
     History,
     Scope,
     Exchange,
+    Repeater,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -110,6 +111,40 @@ pub(crate) struct RenameForm {
     pub(crate) focused: bool,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct RepeaterState {
+    pub(crate) scheme_https: bool,
+    pub(crate) host: String,
+    pub(crate) port_text: String,
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) headers_text: String,
+    pub(crate) body_text: String,
+    /// Verbatim captured bytes for a binary body that has not been edited.
+    pub(crate) captured_body: Option<Vec<u8>>,
+    pub(crate) source_body_truncated: bool,
+    pub(crate) source_exchange_id: Option<rustsec_common::RequestId>,
+    pub(crate) result: Option<Box<CapturedExchange>>,
+}
+
+impl Default for RepeaterState {
+    fn default() -> Self {
+        Self {
+            scheme_https: false,
+            host: "example.com".into(),
+            port_text: "80".into(),
+            method: "GET".into(),
+            path: "/".into(),
+            headers_text: "User-Agent: RustSec Suite Repeater\nAccept: */*".into(),
+            body_text: String::new(),
+            captured_body: None,
+            source_body_truncated: false,
+            source_exchange_id: None,
+            result: None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct SettingsDraft {
     pub(crate) config: AppConfig,
@@ -150,6 +185,7 @@ pub struct SuiteApp {
     pub(crate) ca_cert_pem: Option<String>,
     pub(crate) tls_interception_enabled: bool,
     pub(crate) confirm_ca_replace: bool,
+    pub(crate) repeater: RepeaterState,
     pub(crate) proxy_warnings: usize,
     last_status_poll: Option<Instant>,
     applied_theme: Option<Theme>,
@@ -186,6 +222,7 @@ impl SuiteApp {
             ca_cert_pem: None,
             tls_interception_enabled,
             confirm_ca_replace: false,
+            repeater: RepeaterState::default(),
             proxy_warnings: 0,
             last_status_poll: None,
             applied_theme: None,
@@ -284,6 +321,48 @@ impl SuiteApp {
         self.reveal_secrets = false;
         self.proxy_warnings = 0;
         self.last_status_poll = None;
+        self.repeater = RepeaterState::default();
+    }
+
+    pub(crate) fn open_repeater_blank(&mut self) {
+        self.repeater = RepeaterState::default();
+        self.screen = Screen::Repeater;
+    }
+
+    pub(crate) fn load_repeater_from_exchange(&mut self, detail: &ExchangeDetail) {
+        let exchange = &detail.exchange;
+        let headers_text = exchange
+            .request
+            .headers
+            .iter()
+            .map(|header| {
+                format!(
+                    "{}: {}",
+                    header.name,
+                    String::from_utf8_lossy(&header.value)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let body = &exchange.request.body.captured;
+        let (body_text, captured_body) = match std::str::from_utf8(body) {
+            Ok(text) if !text.contains('\0') => (text.to_owned(), None),
+            _ => (String::new(), Some(body.clone())),
+        };
+        self.repeater = RepeaterState {
+            scheme_https: exchange.scheme == "https",
+            host: exchange.host.clone(),
+            port_text: exchange.port.to_string(),
+            method: exchange.request.method.clone(),
+            path: exchange.request.target.clone(),
+            headers_text,
+            body_text,
+            captured_body,
+            source_body_truncated: exchange.request.body.truncated,
+            source_exchange_id: Some(exchange.id),
+            result: None,
+        };
+        self.screen = Screen::Repeater;
     }
 
     pub(crate) fn open_settings(&mut self) {
@@ -533,7 +612,8 @@ impl SuiteApp {
                     "TLS interception disabled"
                 });
             }
-            OpOutcome::RepeaterSent { .. } => {
+            OpOutcome::RepeaterSent { exchange, .. } => {
+                self.repeater.result = Some(exchange);
                 self.set_success("Repeater request sent");
             }
             OpOutcome::HistoryCleared {
@@ -856,6 +936,7 @@ impl App for SuiteApp {
                 Screen::History => self.history_screen(ui),
                 Screen::Scope => self.scope_screen(ui),
                 Screen::Exchange => self.exchange_screen(ui),
+                Screen::Repeater => self.repeater_screen(ui),
             });
 
         self.dialogs(&ctx);
@@ -1163,5 +1244,21 @@ mod tests {
         app.handle_outcome(OpOutcome::TlsInterceptionChanged { enabled: true });
         assert!(app.tls_interception_enabled);
         assert!(app.config.security.tls_interception_enabled);
+    }
+
+    #[test]
+    fn loading_an_exchange_fills_the_repeater() {
+        let (_dir, mut app) = app();
+        let mut detail = detail_fixture();
+        detail.exchange.request.body.captured = b"hello body".to_vec();
+        detail.exchange.request.body.observed_len = 10;
+        app.load_repeater_from_exchange(&detail);
+        assert_eq!(app.screen, Screen::Repeater);
+        assert_eq!(app.repeater.method, "GET");
+        assert_eq!(app.repeater.host, "example.com");
+        assert_eq!(app.repeater.port_text, "80");
+        assert_eq!(app.repeater.path, "/");
+        assert!(app.repeater.headers_text.contains("Host: example.com"));
+        assert_eq!(app.repeater.body_text, "hello body");
     }
 }

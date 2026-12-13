@@ -126,6 +126,9 @@ impl SuiteApp {
                     if ui.button("HTTP history").clicked() {
                         self.open_history();
                     }
+                    if ui.button("Repeater").clicked() {
+                        self.open_repeater_blank();
+                    }
                     if ui.button("Scope").clicked() {
                         self.open_scope();
                     }

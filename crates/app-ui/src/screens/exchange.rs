@@ -36,7 +36,7 @@ pub(crate) fn hex_preview(bytes: &[u8], max: usize) -> String {
         .join("\n")
 }
 
-fn headers_text(headers: &[HeaderField], reveal: bool) -> String {
+pub(crate) fn headers_text(headers: &[HeaderField], reveal: bool) -> String {
     headers
         .iter()
         .map(|header| {
@@ -51,7 +51,7 @@ fn headers_text(headers: &[HeaderField], reveal: bool) -> String {
         .join("\n")
 }
 
-fn body_preview(bytes: &[u8]) -> String {
+pub(crate) fn body_preview(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
         Ok(text) if !text.contains('\0') => text.to_owned(),
         _ => hex_preview(bytes, 512),
@@ -79,9 +79,15 @@ impl SuiteApp {
         egui::ScrollArea::vertical()
             .auto_shrink([false; 2])
             .show(ui, |ui| {
-                if ui.button("< History").clicked() {
-                    self.go_history();
-                }
+                ui.horizontal(|ui| {
+                    if ui.button("< History").clicked() {
+                        self.go_history();
+                    }
+                    if ui.button("Send to Repeater").clicked() {
+                        let detail = detail.clone();
+                        self.load_repeater_from_exchange(&detail);
+                    }
+                });
                 ui.add_space(8.0);
                 widgets::eyebrow(ui, "Exchange");
                 ui.heading(format!(
@@ -220,7 +226,11 @@ impl SuiteApp {
     }
 }
 
-fn body_notice(ui: &mut egui::Ui, body: &rustsec_common::BodyRef, preview_truncated: bool) {
+pub(crate) fn body_notice(
+    ui: &mut egui::Ui,
+    body: &rustsec_common::BodyRef,
+    preview_truncated: bool,
+) {
     let mut notes = format!(
         "{} captured \u{00b7} {} observed",
         human_bytes(body.captured.len() as u64),
@@ -235,7 +245,7 @@ fn body_notice(ui: &mut egui::Ui, body: &rustsec_common::BodyRef, preview_trunca
     widgets::mono_muted(ui, notes);
 }
 
-fn human_bytes(value: u64) -> String {
+pub(crate) fn human_bytes(value: u64) -> String {
     if value < 1024 {
         format!("{value} B")
     } else if value < 1024 * 1024 {
