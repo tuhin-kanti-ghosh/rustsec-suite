@@ -201,7 +201,6 @@ fn scope_block_exchange(
     )
 }
 
-#[allow(clippy::too_many_lines)]
 pub(crate) async fn handle_connection(
     stream: TcpStream,
     shared: Shared,
@@ -210,32 +209,85 @@ pub(crate) async fn handle_connection(
     let _ = stream.set_nodelay(true);
     let started_at = Utc::now();
     let started = Instant::now();
-    let request_timeout = shared.settings.request_timeout;
     let (read_half, mut client_w) = tokio::io::split(stream);
     let mut client_r = BufReader::new(read_half);
 
-    // --- read and parse the client head ---
+    let Some((raw_head, parsed)) = read_and_parse_head(
+        &shared,
+        &mut cancel,
+        &mut client_r,
+        &mut client_w,
+        started_at,
+        started,
+    )
+    .await
+    else {
+        return;
+    };
+
+    if parsed.is_connect {
+        handle_connect(
+            &shared,
+            &mut cancel,
+            client_r,
+            client_w,
+            raw_head,
+            &parsed,
+            started_at,
+            started,
+        )
+        .await;
+        return;
+    }
+
+    exchange_after_head(
+        &shared,
+        &mut cancel,
+        client_r,
+        client_w,
+        raw_head,
+        &parsed,
+        started_at,
+        started,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_lines)]
+async fn read_and_parse_head<R, W>(
+    shared: &Shared,
+    cancel: &mut watch::Receiver<bool>,
+    client_r: &mut BufReader<R>,
+    client_w: &mut W,
+    started_at: DateTime<Utc>,
+    started: Instant,
+) -> Option<(Vec<u8>, ParsedRequest)>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let request_timeout = shared.settings.request_timeout;
     let raw_head = {
-        let read = tokio::time::timeout(request_timeout, read_head(&mut client_r, MAX_HEAD_BYTES));
+        let read = tokio::time::timeout(request_timeout, read_head(client_r, MAX_HEAD_BYTES));
         tokio::select! {
             biased;
-            () = wait_cancel(&mut cancel) => return,
+            () = wait_cancel(cancel) => return None,
             result = read => match result {
                 Ok(Ok(raw)) => raw,
                 Ok(Err(HttpError::TooLarge(raw) | HttpError::Incomplete(raw))) => {
-                    handle_malformed_head(&shared, &mut client_w, raw).await;
-                    return;
+                    handle_malformed_head(shared, client_w, raw).await;
+                    return None;
                 }
-                Ok(Err(HttpError::Io(_))) => return,
+                Ok(Err(HttpError::Io(_))) => return None,
                 Ok(Err(_)) => {
                     shared.counters.rejected_inc();
                     let _ = client_w.write_all(&generated_response(400, "malformed request")).await;
-                    return;
+                    return None;
                 }
                 Err(_) => {
                     shared.counters.error_inc();
                     tracing::warn!("client head read timed out");
-                    return;
+                    return None;
                 }
             },
         }
@@ -274,14 +326,14 @@ pub(crate) async fn handle_connection(
                     0,
                     Some(detail.clone()),
                 );
-                enqueue(&shared, exchange, None).await;
+                enqueue(shared, exchange, None).await;
             } else {
                 tracing::warn!(reason = %error, "rejected malformed client head");
             }
             let _ = client_w
                 .write_all(&generated_response(status, &detail))
                 .await;
-            return;
+            return None;
         }
     };
 
@@ -310,42 +362,17 @@ pub(crate) async fn handle_connection(
             0,
             Some("upgrade requests are not supported".into()),
         );
-        enqueue(&shared, exchange, None).await;
+        enqueue(shared, exchange, None).await;
         let _ = client_w
             .write_all(&generated_response(
                 501,
                 "upgrades are not supported in this phase",
             ))
             .await;
-        return;
+        return None;
     }
 
-    if parsed.is_connect {
-        handle_connect(
-            &shared,
-            &mut cancel,
-            client_r,
-            client_w,
-            raw_head,
-            &parsed,
-            started_at,
-            started,
-        )
-        .await;
-        return;
-    }
-
-    handle_plain(
-        &shared,
-        &mut cancel,
-        client_r,
-        client_w,
-        raw_head,
-        &parsed,
-        started_at,
-        started,
-    )
-    .await;
+    Some((raw_head, parsed))
 }
 
 async fn handle_malformed_head<W>(shared: &Shared, client_w: &mut W, raw: Vec<u8>)
@@ -590,16 +617,19 @@ fn connect_failure_parts(failure: &ConnectFailure) -> (u16, String, ScopeStatus)
 
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_lines)]
-async fn handle_plain(
+async fn exchange_after_head<CR, CW>(
     shared: &Shared,
     cancel: &mut watch::Receiver<bool>,
-    mut client_r: BufReader<tokio::io::ReadHalf<TcpStream>>,
-    mut client_w: tokio::io::WriteHalf<TcpStream>,
+    mut client_r: BufReader<CR>,
+    mut client_w: CW,
     raw_head: Vec<u8>,
     parsed: &ParsedRequest,
     started_at: DateTime<Utc>,
     started: Instant,
-) {
+) where
+    CR: tokio::io::AsyncRead + Unpin,
+    CW: tokio::io::AsyncWrite + Unpin,
+{
     let snapshot = policy_snapshot(&shared.policy);
     if let Err(block) = snapshot.check_host(&parsed.host, parsed.port) {
         shared.counters.blocked_inc();
