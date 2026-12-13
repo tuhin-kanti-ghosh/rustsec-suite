@@ -504,6 +504,10 @@ impl SuiteApp {
                     }
                 }
             }
+            AppEvent::ScanProgress { .. } => {}
+            AppEvent::ScanFinished { project_id, .. } => {
+                self.push_activity(Some(project_id), "Scan finished".to_owned());
+            }
             AppEvent::IntruderProgress {
                 project_id,
                 run_id,
