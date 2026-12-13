@@ -6,9 +6,9 @@ use eframe::App;
 use egui::{Align, Align2, Key, Layout, RichText};
 use rustsec_common::{
     CaInfo, CapturedExchange, ExchangeDetail, ExchangeSummary, Finding, FindingStatus,
-    HistoryFilter, IntruderResultSummary, IntruderRunId, Note, NoteParent, ProjectSummary,
-    ProxyMetrics, ProxyState, RequestId, ScanRunId, ScopeKind, ScopeRule, Severity, SiteMapNode,
-    WsFrameSummary,
+    HistoryFilter, IntruderResultSummary, IntruderRunId, Note, NoteParent, PluginInfo,
+    ProjectSummary, ProxyMetrics, ProxyState, RequestId, ScanRunId, ScopeKind, ScopeRule, Severity,
+    SiteMapNode, WsFrameSummary,
 };
 use rustsec_configuration::{AppConfig, AppPaths, Theme};
 use rustsec_core::{CoreOps, OpOutcome, OpRequest, SubmitError};
@@ -263,6 +263,8 @@ pub struct SuiteApp {
     pub(crate) include_false_positives: bool,
     pub(crate) ws_frames: Vec<WsFrameSummary>,
     pub(crate) ws_loaded_for: Option<rustsec_common::RequestId>,
+    pub(crate) plugins: Vec<PluginInfo>,
+    pub(crate) plugin_path_input: String,
     pub(crate) proxy_warnings: usize,
     last_status_poll: Option<Instant>,
     applied_theme: Option<Theme>,
@@ -310,6 +312,8 @@ impl SuiteApp {
             include_false_positives: false,
             ws_frames: Vec::new(),
             ws_loaded_for: None,
+            plugins: Vec::new(),
+            plugin_path_input: String::new(),
             proxy_warnings: 0,
             last_status_poll: None,
             applied_theme: None,
@@ -419,6 +423,8 @@ impl SuiteApp {
         self.include_false_positives = false;
         self.ws_frames.clear();
         self.ws_loaded_for = None;
+        self.plugins.clear();
+        self.plugin_path_input.clear();
     }
 
     pub(crate) fn open_repeater_blank(&mut self) {
@@ -687,8 +693,12 @@ impl SuiteApp {
                 self.reset_network_state();
                 Self::upsert_project(&mut self.projects, project.clone());
                 self.set_success(format!("Opened \"{}\"", project.name));
+                let opened_id = project.id;
                 self.open_project = Some(project);
                 self.screen = Screen::Project;
+                self.submit(OpRequest::ListPlugins {
+                    project_id: opened_id,
+                });
                 self.dialog = Dialog::None;
             }
             OpOutcome::Renamed { project } => {
@@ -923,10 +933,32 @@ impl SuiteApp {
                     self.finding_notes.retain(|note| note.id != note_id);
                 }
             }
-            OpOutcome::Plugins { .. }
-            | OpOutcome::PluginImported { .. }
-            | OpOutcome::PluginEnabledChanged { .. }
-            | OpOutcome::PluginDeleted { .. } => {}
+            OpOutcome::Plugins { project_id, rows } => {
+                if self.is_active_project(project_id) {
+                    self.plugins = rows;
+                }
+            }
+            OpOutcome::PluginImported { project_id, info } => {
+                if self.is_active_project(project_id) {
+                    self.plugin_path_input.clear();
+                    self.plugins.push(info);
+                }
+            }
+            OpOutcome::PluginEnabledChanged { project_id, info } => {
+                if self.is_active_project(project_id)
+                    && let Some(row) = self.plugins.iter_mut().find(|row| row.id == info.id)
+                {
+                    *row = info;
+                }
+            }
+            OpOutcome::PluginDeleted {
+                project_id,
+                plugin_id,
+            } => {
+                if self.is_active_project(project_id) {
+                    self.plugins.retain(|info| info.id != plugin_id);
+                }
+            }
             OpOutcome::WsFrames {
                 project_id,
                 exchange_id,
@@ -1751,5 +1783,41 @@ mod tests {
         });
         assert_eq!(app.ws_frames.len(), 1);
         assert_eq!(app.ws_frames[0].opcode, 1);
+    }
+
+    #[test]
+    fn plugin_outcomes_update_state() {
+        let (_dir, mut app) = app();
+        let project = project("demo");
+        app.handle_outcome(OpOutcome::Opened {
+            project: project.clone(),
+        });
+        let info = rustsec_common::PluginInfo {
+            id: rustsec_common::PluginId::generate(),
+            name: "headers".into(),
+            hook: rustsec_common::PluginHook::TransformRequestHeaders,
+            filename: "headers.wasm".into(),
+            enabled: true,
+            created_at: Utc::now(),
+        };
+        app.handle_outcome(OpOutcome::Plugins {
+            project_id: project.id,
+            rows: vec![info.clone()],
+        });
+        assert_eq!(app.plugins.len(), 1);
+
+        let mut disabled = info.clone();
+        disabled.enabled = false;
+        app.handle_outcome(OpOutcome::PluginEnabledChanged {
+            project_id: project.id,
+            info: disabled,
+        });
+        assert!(!app.plugins[0].enabled);
+
+        app.handle_outcome(OpOutcome::PluginDeleted {
+            project_id: project.id,
+            plugin_id: info.id,
+        });
+        assert!(app.plugins.is_empty());
     }
 }

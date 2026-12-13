@@ -60,6 +60,8 @@ impl SuiteApp {
                 ui.add_space(10.0);
                 self.proxy_card(ui, &project);
                 ui.add_space(10.0);
+                self.plugins_card(ui, &project);
+                ui.add_space(10.0);
 
                 widgets::card(ui, |ui| {
                     ui.label(RichText::new("Activity").strong());
@@ -93,6 +95,84 @@ impl SuiteApp {
 }
 
 impl SuiteApp {
+    fn plugins_card(&mut self, ui: &mut egui::Ui, project: &rustsec_common::ProjectSummary) {
+        widgets::card(ui, |ui| {
+            ui.label(RichText::new("Plugins").strong());
+            widgets::muted(
+                ui,
+                "WASM plugins run in a sandbox (no filesystem or network) and transform Repeater request headers.",
+            );
+            ui.add_space(6.0);
+            if self.plugins.is_empty() {
+                let mut path = std::mem::take(&mut self.plugin_path_input);
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut path)
+                            .hint_text("Path to .wasm file")
+                            .desired_width(320.0),
+                    );
+                    if ui.button("Import").clicked() && !path.trim().is_empty() {
+                        self.submit(OpRequest::ImportPlugin {
+                            project_id: project.id,
+                            source_path: path.trim().to_owned(),
+                            hook: rustsec_common::PluginHook::TransformRequestHeaders,
+                        });
+                    }
+                });
+                self.plugin_path_input = path;
+                widgets::mono_muted(ui, "No plugins imported yet.");
+                return;
+            }
+            let mut toggle: Option<(rustsec_common::PluginId, bool)> = None;
+            let mut delete_id = None;
+            for plugin in &self.plugins {
+                ui.horizontal(|ui| {
+                    let mut enabled = plugin.enabled;
+                    if ui.checkbox(&mut enabled, "").changed() {
+                        toggle = Some((plugin.id, enabled));
+                    }
+                    ui.label(RichText::new(&plugin.name).monospace().small());
+                    widgets::mono_muted(ui, "transform headers");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Delete").clicked() {
+                            delete_id = Some(plugin.id);
+                        }
+                    });
+                });
+            }
+            if let Some((plugin_id, enabled)) = toggle {
+                self.submit(OpRequest::SetPluginEnabled {
+                    project_id: project.id,
+                    plugin_id,
+                    enabled,
+                });
+            }
+            if let Some(plugin_id) = delete_id {
+                self.submit(OpRequest::DeletePlugin {
+                    project_id: project.id,
+                    plugin_id,
+                });
+            }
+            ui.add_space(6.0);
+            let mut path = std::mem::take(&mut self.plugin_path_input);
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut path)
+                        .hint_text("Path to .wasm file")
+                        .desired_width(320.0),
+                );
+                if ui.button("Import").clicked() && !path.trim().is_empty() {
+                    self.submit(OpRequest::ImportPlugin {
+                        project_id: project.id,
+                        source_path: path.trim().to_owned(),
+                        hook: rustsec_common::PluginHook::TransformRequestHeaders,
+                    });
+                }
+            });
+            self.plugin_path_input = path;
+        });
+    }
+
     fn proxy_card(&mut self, ui: &mut egui::Ui, project: &rustsec_common::ProjectSummary) {
         widgets::card(ui, |ui| {
             ui.horizontal(|ui| {
