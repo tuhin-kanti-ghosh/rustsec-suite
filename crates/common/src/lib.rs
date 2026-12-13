@@ -9,11 +9,11 @@ pub mod scope;
 
 pub use capture::{
     BodyRef, CapturedExchange, CapturedRequest, CapturedResponse, DirectRequest, ExchangeDetail,
-    ExchangeSummary, ExchangeTiming, HeaderField, HistoryFilter, HttpVersion, ScopeStatus,
-    TrafficSource,
+    ExchangeSummary, ExchangeTiming, HeaderField, HistoryFilter, HttpVersion,
+    IntruderResultSummary, IntruderRun, ScopeStatus, TrafficSource,
 };
 pub use fs::{create_private_dir, ensure_private_dir, write_private_file_atomic};
-pub use ids::{IdParseError, ProjectId, RequestId, ScopeRuleId};
+pub use ids::{IdParseError, IntruderRunId, ProjectId, RequestId, ScopeRuleId};
 pub use project::{
     MAX_DESCRIPTION_CHARS, MAX_NAME_CHARS, NameError, NewProject, ProjectSummary,
     normalize_description, normalize_project_name, slugify,

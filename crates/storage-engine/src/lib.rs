@@ -3,6 +3,7 @@
 mod error;
 mod global;
 mod history;
+mod intruder;
 mod pool;
 mod project;
 mod time;

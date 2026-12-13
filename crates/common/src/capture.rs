@@ -16,6 +16,30 @@ pub enum HttpVersion {
 pub enum TrafficSource {
     Proxy,
     Repeater,
+    Intruder,
+}
+
+/// One intruder (payload fuzzing) run header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntruderRun {
+    pub id: crate::IntruderRunId,
+    pub started_at: DateTime<Utc>,
+    pub total: u32,
+    pub template_scheme: String,
+    pub template_host: String,
+    pub template_port: u16,
+}
+
+/// One payload attempt within an intruder run. `exchange_id` is `None` when
+/// the payload failed validation before any request could be sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntruderResultSummary {
+    pub exchange_id: Option<RequestId>,
+    pub payload: String,
+    pub status: Option<u16>,
+    pub response_length: u64,
+    pub duration_ms: u64,
+    pub error: Option<String>,
 }
 
 /// A request composed in the Repeater: structured fields the send engine
