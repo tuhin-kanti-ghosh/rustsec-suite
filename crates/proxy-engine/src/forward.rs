@@ -76,7 +76,7 @@ fn generated_response(status: u16, detail: &str) -> Vec<u8> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_exchange(
+pub(crate) fn build_exchange(
     id: rustsec_common::RequestId,
     started_at: DateTime<Utc>,
     started: Instant,
@@ -125,14 +125,14 @@ async fn enqueue(
         .await;
 }
 
-enum ConnectFailure {
+pub(crate) enum ConnectFailure {
     Private,
     Dns(String),
     Timeout,
     Connect(String),
 }
 
-async fn resolve_and_connect(
+pub(crate) async fn resolve_and_connect(
     host: &str,
     port: u16,
     policy: &ScopePolicy,
@@ -919,7 +919,7 @@ where
     total
 }
 
-fn connect_failure_parts(failure: &ConnectFailure) -> (u16, String, ScopeStatus) {
+pub(crate) fn connect_failure_parts(failure: &ConnectFailure) -> (u16, String, ScopeStatus) {
     match failure {
         ConnectFailure::Private => (
             403,

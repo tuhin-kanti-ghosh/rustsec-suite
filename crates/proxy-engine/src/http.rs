@@ -241,7 +241,7 @@ fn request_framing(headers: &[HeaderField]) -> Result<BodyFraming, HttpError> {
     Ok(BodyFraming::None)
 }
 
-fn is_token(s: &str) -> bool {
+pub(crate) fn is_token(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
         && s.bytes()
