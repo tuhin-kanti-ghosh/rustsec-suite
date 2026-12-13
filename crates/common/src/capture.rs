@@ -450,3 +450,20 @@ mod tests {
         assert!(exchange.summary().truncated);
     }
 }
+
+/// What a note is attached to: exactly one parent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NoteParent {
+    Exchange(RequestId),
+    Finding(crate::FindingId),
+}
+
+/// One operator note attached to an exchange or a finding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub id: crate::NoteId,
+    pub parent: NoteParent,
+    pub body: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
