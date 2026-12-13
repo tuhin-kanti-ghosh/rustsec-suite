@@ -8,6 +8,7 @@
 | `0.2.x` (Phase 2) | Supported for security reports |
 | `0.3.x` (Phase 3) | Supported for security reports |
 | `0.4.x` (Phase 4) | Supported for security reports |
+| `0.5.x` (Phase 5) | Supported for security reports |
 
 ## Reporting a vulnerability
 
@@ -29,6 +30,18 @@ The Repeater sends operator-composed requests directly, bypassing any client.
   sent head is stored as evidence.
 - Sends run on the core worker bounded by the configured timeouts; a slow origin
   delays other core operations until it times out (recorded as an error row).
+
+## Phase 5 posture
+
+Intruder runs are user-initiated payload fuzzing against in-scope targets.
+
+- Payloads are sent only through the same scope-checked direct engine as the
+  Repeater; each payload is re-validated and re-checked (the policy snapshot is
+  taken at run start and does not change mid-run).
+- Runs are capped at 5000 payloads with at most 10 sends in flight. One run at
+  a time per project; cancellation and project switches finalize the run row.
+- Payload strings are stored with results in the project database (same
+  plaintext-at-rest posture as captures).
 
 ## Phase 3 posture
 

@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic
 versioning.
 
+## [0.5.0] - 2026-12-14
+
+### Added
+
+- Intruder (Sniper): substitute `{{payload}}` in a request template with each
+  line of a payload list and send concurrently (bounded at 10 in flight,
+  5000 payloads max). Runs execute on a dedicated engine thread; progress and
+  completion stream as events and can be cancelled from the UI.
+- Storage: `intruder_runs`/`intruder_results` (migration 0004); every attempt
+  is also a full `source = intruder` exchange in history, with validation
+  failures recorded as error-only results.
+
 ## [0.4.0] - 2026-12-14
 
 ### Added

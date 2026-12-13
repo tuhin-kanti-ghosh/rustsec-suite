@@ -2,7 +2,7 @@
 
 A local, offline-first web application security workbench written in Rust.
 
-**Status: Phase 4.** Phases 1-2 (desktop shell, projects, scope-enforced HTTP/1.1
+**Status: Phase 5.** Phases 1-2 (desktop shell, projects, scope-enforced HTTP/1.1
 forward proxy with captured history and opaque CONNECT tunnels) are joined by optional
 TLS interception: with a locally generated CA installed in your client and interception
 enabled, HTTPS traffic is decrypted and captured like plaintext. The scanner,
@@ -43,6 +43,9 @@ intruder, and reporting are **not implemented**. No UI control pretends otherwis
   method/host/port/path/headers/body, and send it directly. Sends are scope-checked
   exactly like proxied traffic, support validated HTTPS, and every attempt is
   recorded in history as a `repeater` exchange.
+- Intruder: fuzz one template with a `{{payload}}` marker and a payload list
+  (up to 5000, 10 concurrent sends). Every attempt is scope-checked and recorded
+  as an `intruder` exchange with a browsable per-payload result index.
 
 ## Deliberately not implemented
 

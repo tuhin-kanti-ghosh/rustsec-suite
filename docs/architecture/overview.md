@@ -1,6 +1,6 @@
 # RustSec Suite — Architecture Overview
 
-Status: Phase 4 implemented (proxy, scope, history, CONNECT, TLS interception, Repeater). This document describes
+Status: Phase 5 implemented (proxy, scope, history, CONNECT, TLS interception, Repeater, Intruder). This document describes
 the target architecture and the decisions Phases 1-2 fix. Features described for later
 phases are explicitly marked as designed, not implemented.
 
@@ -176,6 +176,13 @@ send time, and records every attempt with `source = repeater` (no schema change;
 the stored source text is now faithful for both sources). Sends run on the core
 worker bounded by configured timeouts; TLS sends use the native-roots client
 config from `rustsec-tls`.
+
+Phase 5 notes: Intruder runs on its own engine thread in `rustsec-proxy`
+(bounded at 10 concurrent `send_direct` calls, policy snapshot at start),
+persisting `intruder_runs`/`intruder_results` (migration `0004`) alongside the
+`source = intruder` exchanges. Cancellation aborts in-flight sends and
+finalizes the run row; dropping the handle (project switch/close/window
+close) follows the same path.
 
 ## 6. TLS interception workflow (Phase 3 implemented)
 
