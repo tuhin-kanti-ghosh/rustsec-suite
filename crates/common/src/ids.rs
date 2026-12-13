@@ -38,8 +38,59 @@ impl FromStr for ProjectId {
     }
 }
 
+/// Strongly typed identifier for one captured request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RequestId(Uuid);
+
+impl RequestId {
+    #[must_use]
+    pub fn generate() -> Self {
+        Self(Uuid::new_v4())
+    }
+}
+
+impl fmt::Display for RequestId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl FromStr for RequestId {
+    type Err = IdParseError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Ok(Self(value.parse()?))
+    }
+}
+
+/// Strongly typed identifier for one scope rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ScopeRuleId(Uuid);
+
+impl ScopeRuleId {
+    #[must_use]
+    pub fn generate() -> Self {
+        Self(Uuid::new_v4())
+    }
+}
+
+impl fmt::Display for ScopeRuleId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl FromStr for ScopeRuleId {
+    type Err = IdParseError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Ok(Self(value.parse()?))
+    }
+}
+
+/// Error returned when an identifier does not parse.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("invalid project id: {0}")]
+#[error("invalid id: {0}")]
 pub struct IdParseError(#[from] uuid::Error);
 
 #[cfg(test)]
@@ -57,5 +108,19 @@ mod tests {
     #[test]
     fn invalid_id_is_rejected() {
         assert!("not-a-uuid".parse::<ProjectId>().is_err());
+    }
+
+    #[test]
+    fn request_and_scope_ids_roundtrip() {
+        let request = RequestId::generate();
+        assert_eq!(request.to_string().parse::<RequestId>().unwrap(), request);
+        let rule = ScopeRuleId::generate();
+        assert_eq!(rule.to_string().parse::<ScopeRuleId>().unwrap(), rule);
+    }
+
+    #[test]
+    fn invalid_request_and_scope_ids_are_rejected() {
+        assert!("not-a-uuid".parse::<RequestId>().is_err());
+        assert!("not-a-uuid".parse::<ScopeRuleId>().is_err());
     }
 }

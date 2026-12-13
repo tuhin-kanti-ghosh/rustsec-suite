@@ -1,12 +1,19 @@
 //! Domain types shared by every crate. This crate has no workspace dependencies.
 
+pub mod capture;
 pub mod fs;
 pub mod ids;
 pub mod project;
+pub mod proxy;
 
+pub use capture::{
+    BodyRef, CapturedExchange, CapturedRequest, CapturedResponse, ExchangeDetail, ExchangeSummary,
+    ExchangeTiming, HeaderField, HistoryFilter, HttpVersion, ScopeStatus, TrafficSource,
+};
 pub use fs::{create_private_dir, ensure_private_dir, write_private_file_atomic};
-pub use ids::{IdParseError, ProjectId};
+pub use ids::{IdParseError, ProjectId, RequestId, ScopeRuleId};
 pub use project::{
     MAX_DESCRIPTION_CHARS, MAX_NAME_CHARS, NameError, NewProject, ProjectSummary,
     normalize_description, normalize_project_name, slugify,
 };
+pub use proxy::{ProxyMetrics, ProxyState};
