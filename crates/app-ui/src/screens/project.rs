@@ -1,6 +1,7 @@
 //! Project overview: metadata, session activity, rename and close.
 
 use egui::{Align, Layout, RichText};
+use rustsec_common::ProxyState;
 use rustsec_core::OpRequest;
 
 use crate::{SuiteApp, widgets};
@@ -24,7 +25,7 @@ impl SuiteApp {
                         ui.heading(project.name.as_str());
                         widgets::muted(
                             ui,
-                            "Local workspace overview. No target traffic in Phase 1.",
+                            "Local workspace overview with the capture proxy for authorized testing.",
                         );
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -57,6 +58,8 @@ impl SuiteApp {
                         });
                 });
                 ui.add_space(10.0);
+                self.proxy_card(ui, &project);
+                ui.add_space(10.0);
 
                 widgets::card(ui, |ui| {
                     ui.label(RichText::new("Activity").strong());
@@ -86,6 +89,72 @@ impl SuiteApp {
                 ui.add_space(4.0);
                 widgets::mono_muted(ui, format!("Project id {}", project.id));
             });
+    }
+}
+
+impl SuiteApp {
+    fn proxy_card(&mut self, ui: &mut egui::Ui, project: &rustsec_common::ProjectSummary) {
+        widgets::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (color, label) = match &self.proxy_state {
+                    ProxyState::Running { addr } => {
+                        (crate::theme::SUCCESS, format!("Listening on {addr}"))
+                    }
+                    ProxyState::Failed { message } => {
+                        (crate::theme::ERROR, format!("Failed: {message}"))
+                    }
+                    ProxyState::Stopped => (ui.visuals().weak_text_color(), "Stopped".to_owned()),
+                };
+                ui.label(RichText::new("*").size(18.0).color(color));
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("HTTP proxy").strong());
+                    ui.label(RichText::new(label).small().color(color));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let running = matches!(self.proxy_state, ProxyState::Running { .. });
+                    if ui
+                        .add_enabled(!running, egui::Button::new("Start"))
+                        .clicked()
+                    {
+                        self.submit(OpRequest::StartProxy {
+                            project_id: project.id,
+                        });
+                    }
+                    if ui.add_enabled(running, egui::Button::new("Stop")).clicked() {
+                        self.submit(OpRequest::StopProxy);
+                    }
+                    if ui.button("HTTP history").clicked() {
+                        self.open_history();
+                    }
+                    if ui.button("Scope").clicked() {
+                        self.open_scope();
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            let metrics = &self.proxy_metrics;
+            widgets::mono_muted(
+                ui,
+                format!(
+                    "active {} \u{00b7} accepted {} \u{00b7} requests {} \u{00b7} blocked {} \u{00b7} rejected {} \u{00b7} storage errors {} \u{00b7} errors {} \u{00b7} up {} B \u{00b7} down {} B",
+                    metrics.active_connections,
+                    metrics.accepted_connections,
+                    metrics.completed_exchanges,
+                    metrics.blocked_requests,
+                    metrics.rejected_malformed,
+                    metrics.storage_errors,
+                    metrics.errors,
+                    metrics.bytes_up,
+                    metrics.bytes_down,
+                ),
+            );
+            if self.proxy_warnings > 0 {
+                widgets::mono_muted(
+                    ui,
+                    format!("{} proxy warning(s) this session", self.proxy_warnings),
+                );
+            }
+        });
     }
 }
 

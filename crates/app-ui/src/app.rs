@@ -1,10 +1,13 @@
 //! Application shell: state machine, worker bridge, and window chrome.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::App;
 use egui::{Align, Align2, Key, Layout, RichText};
-use rustsec_common::ProjectSummary;
+use rustsec_common::{
+    ExchangeDetail, ExchangeSummary, HistoryFilter, ProjectSummary, ProxyMetrics, ProxyState,
+    RequestId, ScopeKind, ScopeRule,
+};
 use rustsec_configuration::{AppConfig, AppPaths, Theme};
 use rustsec_core::{CoreOps, OpOutcome, OpRequest, SubmitError};
 use rustsec_event_system::{AppEvent, EventBus, EventSubscription, SubscriptionError};
@@ -16,6 +19,45 @@ pub(crate) enum Screen {
     Launcher,
     Project,
     Settings,
+    History,
+    Scope,
+    Exchange,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HistoryState {
+    pub(crate) rows: Vec<ExchangeSummary>,
+    pub(crate) filter: HistoryFilter,
+    pub(crate) offset: u32,
+    pub(crate) has_more: bool,
+    pub(crate) dirty: bool,
+    pub(crate) last_refresh: Option<Instant>,
+    pub(crate) host_input: String,
+    pub(crate) method_input: String,
+    pub(crate) status_input: String,
+    pub(crate) status_error: Option<String>,
+    pub(crate) confirm_clear: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ScopeState {
+    pub(crate) rules: Vec<ScopeRule>,
+    pub(crate) allow_private_targets: bool,
+    pub(crate) pattern: String,
+    pub(crate) kind: ScopeKind,
+    pub(crate) error: Option<String>,
+}
+
+impl Default for ScopeState {
+    fn default() -> Self {
+        Self {
+            rules: Vec::new(),
+            allow_private_targets: false,
+            pattern: String::new(),
+            kind: ScopeKind::Include,
+            error: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +136,14 @@ pub struct SuiteApp {
     pub(crate) core_ready: bool,
     pub(crate) fatal: Option<String>,
     pub(crate) pending: usize,
+    pub(crate) proxy_state: ProxyState,
+    pub(crate) proxy_metrics: ProxyMetrics,
+    pub(crate) history: HistoryState,
+    pub(crate) scope: ScopeState,
+    pub(crate) selected_exchange: Option<Box<ExchangeDetail>>,
+    pub(crate) reveal_secrets: bool,
+    pub(crate) proxy_warnings: usize,
+    last_status_poll: Option<Instant>,
     applied_theme: Option<Theme>,
 }
 
@@ -117,6 +167,14 @@ impl SuiteApp {
             core_ready: false,
             fatal: None,
             pending: 1,
+            proxy_state: ProxyState::Stopped,
+            proxy_metrics: ProxyMetrics::default(),
+            history: HistoryState::default(),
+            scope: ScopeState::default(),
+            selected_exchange: None,
+            reveal_secrets: false,
+            proxy_warnings: 0,
+            last_status_poll: None,
             applied_theme: None,
         }
     }
@@ -157,6 +215,62 @@ impl SuiteApp {
         self.screen = Screen::Launcher;
         self.dialog = Dialog::None;
         self.settings = None;
+    }
+
+    pub(crate) fn go_project(&mut self) {
+        self.screen = Screen::Project;
+        self.dialog = Dialog::None;
+    }
+
+    pub(crate) fn go_history(&mut self) {
+        self.screen = Screen::History;
+    }
+
+    pub(crate) fn open_history(&mut self) {
+        self.screen = Screen::History;
+        if let Some(project) = self.open_project.clone() {
+            self.history.offset = 0;
+            self.submit(OpRequest::ListExchanges {
+                project_id: project.id,
+                offset: 0,
+                filter: self.history.filter.clone(),
+            });
+        }
+    }
+
+    pub(crate) fn open_scope(&mut self) {
+        self.screen = Screen::Scope;
+        if let Some(project) = self.open_project.clone() {
+            self.submit(OpRequest::ListScope {
+                project_id: project.id,
+            });
+        }
+    }
+
+    pub(crate) fn open_exchange(&mut self, request_id: RequestId) {
+        if let Some(project) = self.open_project.clone() {
+            self.submit(OpRequest::GetExchange {
+                project_id: project.id,
+                request_id,
+            });
+        }
+    }
+
+    fn is_active_project(&self, project_id: rustsec_common::ProjectId) -> bool {
+        self.open_project
+            .as_ref()
+            .is_some_and(|project| project.id == project_id)
+    }
+
+    fn reset_network_state(&mut self) {
+        self.proxy_state = ProxyState::Stopped;
+        self.proxy_metrics = ProxyMetrics::default();
+        self.history = HistoryState::default();
+        self.scope = ScopeState::default();
+        self.selected_exchange = None;
+        self.reveal_secrets = false;
+        self.proxy_warnings = 0;
+        self.last_status_poll = None;
     }
 
     pub(crate) fn open_settings(&mut self) {
@@ -219,6 +333,32 @@ impl SuiteApp {
             AppEvent::ConfigurationSaved => {
                 self.push_activity(None, "Configuration saved".to_owned());
             }
+            AppEvent::ProxyStateChanged { project_id, state } => {
+                if self.is_active_project(project_id) {
+                    self.proxy_state = state;
+                }
+            }
+            AppEvent::ExchangeCaptured {
+                project_id,
+                summary,
+            } => {
+                if self.is_active_project(project_id) {
+                    self.history.dirty = true;
+                    if self.history.offset == 0 && filter_matches(&self.history.filter, &summary) {
+                        self.history.rows.insert(0, summary);
+                        self.history.rows.truncate(50);
+                    }
+                }
+            }
+            AppEvent::ProxyWarning {
+                project_id,
+                message,
+            } => {
+                if self.is_active_project(project_id) {
+                    self.proxy_warnings += 1;
+                    self.set_error(message);
+                }
+            }
         }
     }
 
@@ -229,6 +369,7 @@ impl SuiteApp {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn handle_outcome(&mut self, outcome: OpOutcome) {
         self.pending = self.pending.saturating_sub(1);
         match outcome {
@@ -254,6 +395,7 @@ impl SuiteApp {
                 self.set_success(format!("Project \"{}\" created", project.name));
             }
             OpOutcome::Opened { project } => {
+                self.reset_network_state();
                 Self::upsert_project(&mut self.projects, project.clone());
                 self.set_success(format!("Opened \"{}\"", project.name));
                 self.open_project = Some(project);
@@ -277,6 +419,7 @@ impl SuiteApp {
                     .is_some_and(|project| project.id == project_id)
                 {
                     self.open_project = None;
+                    self.reset_network_state();
                 }
                 self.screen = Screen::Launcher;
                 self.set_success("Project closed");
@@ -288,6 +431,82 @@ impl SuiteApp {
                     draft.error = None;
                 }
                 self.set_success("Settings saved. Log level changes apply after restart.");
+            }
+            OpOutcome::ProxyStarted { project_id, addr } => {
+                if self.is_active_project(project_id) {
+                    self.proxy_state = ProxyState::Running { addr };
+                    self.set_success(format!("Proxy listening on {addr}"));
+                }
+            }
+            OpOutcome::ProxyStopped { project_id } => {
+                if self.is_active_project(project_id) {
+                    self.proxy_state = ProxyState::Stopped;
+                    self.proxy_metrics = ProxyMetrics::default();
+                    self.set_success("Proxy stopped");
+                }
+            }
+            OpOutcome::ProxyStatus { state, counters } => {
+                self.proxy_state = state;
+                self.proxy_metrics = counters;
+            }
+            OpOutcome::Scope {
+                project_id,
+                rules,
+                allow_private_targets,
+            } => {
+                if self.is_active_project(project_id) {
+                    self.scope.rules = rules;
+                    self.scope.allow_private_targets = allow_private_targets;
+                }
+            }
+            OpOutcome::ScopeRuleAdded { project_id, rules } => {
+                if self.is_active_project(project_id) {
+                    self.scope.rules = rules;
+                    self.scope.pattern.clear();
+                    self.scope.error = None;
+                }
+            }
+            OpOutcome::ScopeRuleDeleted { project_id, rules } => {
+                if self.is_active_project(project_id) {
+                    self.scope.rules = rules;
+                }
+            }
+            OpOutcome::PrivateTargetsChanged { project_id, allow } => {
+                if self.is_active_project(project_id) {
+                    self.scope.allow_private_targets = allow;
+                }
+            }
+            OpOutcome::Exchanges {
+                project_id,
+                rows,
+                offset,
+                has_more,
+            } => {
+                if self.is_active_project(project_id) {
+                    self.history.rows = rows;
+                    self.history.offset = offset;
+                    self.history.has_more = has_more;
+                    self.history.dirty = false;
+                    self.history.last_refresh = Some(Instant::now());
+                }
+            }
+            OpOutcome::Exchange { project_id, detail } => {
+                if self.is_active_project(project_id) {
+                    self.selected_exchange = Some(detail);
+                    self.screen = Screen::Exchange;
+                }
+            }
+            OpOutcome::HistoryCleared {
+                project_id,
+                removed,
+            } => {
+                if self.is_active_project(project_id) {
+                    self.history.rows.clear();
+                    self.history.has_more = false;
+                    self.history.offset = 0;
+                    self.history.confirm_clear = false;
+                    self.set_success(format!("Cleared {removed} exchange(s)"));
+                }
             }
             OpOutcome::Failed { message } => {
                 if self.dialog == Dialog::NewProject {
@@ -594,6 +813,9 @@ impl App for SuiteApp {
                 Screen::Launcher => self.launcher(ui),
                 Screen::Project => self.project_screen(ui),
                 Screen::Settings => self.settings_screen(ui),
+                Screen::History => self.history_screen(ui),
+                Screen::Scope => self.scope_screen(ui),
+                Screen::Exchange => self.exchange_screen(ui),
             });
 
         self.dialogs(&ctx);
@@ -601,7 +823,42 @@ impl App for SuiteApp {
         if self.pending > 0 {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
+        if self.screen == Screen::Project
+            && matches!(self.proxy_state, ProxyState::Running { .. })
+            && self.open_project.is_some()
+        {
+            let due = self
+                .last_status_poll
+                .is_none_or(|polled| polled.elapsed() >= Duration::from_secs(1));
+            if due {
+                self.last_status_poll = Some(Instant::now());
+                self.submit(OpRequest::ProxyStatus);
+                ctx.request_repaint_after(Duration::from_secs(1));
+            }
+        }
     }
+}
+
+fn filter_matches(filter: &HistoryFilter, summary: &ExchangeSummary) -> bool {
+    if let Some(host) = &filter.host
+        && !summary
+            .host
+            .to_ascii_lowercase()
+            .contains(&host.to_ascii_lowercase())
+    {
+        return false;
+    }
+    if let Some(method) = &filter.method
+        && !summary.method.eq_ignore_ascii_case(method)
+    {
+        return false;
+    }
+    if let Some(status) = filter.status
+        && summary.status != Some(status)
+    {
+        return false;
+    }
+    true
 }
 
 #[cfg(test)]
@@ -696,5 +953,154 @@ mod tests {
         assert_eq!(app.activities.len(), 2);
         assert_eq!(app.activities[0].project_id, Some(project.id));
         assert_eq!(app.activities[1].project_id, None);
+    }
+
+    fn rule(pattern: &str) -> ScopeRule {
+        ScopeRule {
+            id: rustsec_common::ScopeRuleId::generate(),
+            spec: rustsec_common::ScopeSpec::parse(pattern, ScopeKind::Include).unwrap(),
+            created_at: Utc::now(),
+        }
+    }
+
+    fn summary(method: &str, status: u16) -> ExchangeSummary {
+        ExchangeSummary {
+            id: rustsec_common::RequestId::generate(),
+            started_at: Utc::now(),
+            method: method.to_owned(),
+            scheme: "http".into(),
+            host: "example.com".into(),
+            port: 80,
+            target: "/".into(),
+            status: Some(status),
+            duration: Duration::from_millis(3),
+            bytes_sent: 10,
+            bytes_received: 20,
+            scope: rustsec_common::ScopeStatus::InScope,
+            truncated: false,
+            error: None,
+        }
+    }
+
+    fn detail_fixture() -> ExchangeDetail {
+        use rustsec_common::{
+            BodyRef, CapturedExchange, CapturedRequest, CapturedResponse, ExchangeTiming,
+            HeaderField, HttpVersion,
+        };
+        let empty = || BodyRef {
+            captured: Vec::new(),
+            observed_len: 0,
+            truncated: false,
+            sha256: [0; 32],
+        };
+        ExchangeDetail {
+            exchange: CapturedExchange {
+                id: rustsec_common::RequestId::generate(),
+                started_at: Utc::now(),
+                source: rustsec_common::TrafficSource::Proxy,
+                scope: rustsec_common::ScopeStatus::InScope,
+                scheme: "http".into(),
+                host: "example.com".into(),
+                port: 80,
+                request: CapturedRequest {
+                    raw_head: b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n".to_vec(),
+                    method: "GET".into(),
+                    target: "/".into(),
+                    version: HttpVersion::Http11,
+                    headers: vec![HeaderField {
+                        name: "Host".into(),
+                        value: b"example.com".to_vec(),
+                    }],
+                    body: empty(),
+                },
+                response: Some(CapturedResponse {
+                    raw_head: b"HTTP/1.1 200 OK\r\n\r\n".to_vec(),
+                    status: Some(200),
+                    version: Some(HttpVersion::Http11),
+                    headers: Vec::new(),
+                    body: empty(),
+                }),
+                timing: ExchangeTiming {
+                    duration: Duration::from_millis(3),
+                    connect: None,
+                    ttfb: None,
+                },
+                bytes_sent: 10,
+                bytes_received: 20,
+                error: None,
+            },
+            request_preview_truncated: false,
+            response_preview_truncated: false,
+        }
+    }
+
+    #[test]
+    fn proxy_scope_and_history_outcomes_update_state() {
+        let (_dir, mut app) = app();
+        let project = project("demo");
+        app.handle_outcome(OpOutcome::Opened {
+            project: project.clone(),
+        });
+        app.handle_outcome(OpOutcome::ProxyStarted {
+            project_id: project.id,
+            addr: "127.0.0.1:8080".parse().unwrap(),
+        });
+        assert!(matches!(app.proxy_state, ProxyState::Running { .. }));
+
+        app.handle_outcome(OpOutcome::ScopeRuleAdded {
+            project_id: project.id,
+            rules: vec![rule("example.com")],
+        });
+        assert_eq!(app.scope.rules.len(), 1);
+
+        app.handle_outcome(OpOutcome::Exchanges {
+            project_id: project.id,
+            rows: vec![summary("GET", 200)],
+            offset: 0,
+            has_more: true,
+        });
+        assert_eq!(app.history.rows.len(), 1);
+        assert!(app.history.has_more);
+
+        app.handle_outcome(OpOutcome::Exchange {
+            project_id: project.id,
+            detail: Box::new(detail_fixture()),
+        });
+        assert_eq!(app.screen, Screen::Exchange);
+        assert!(app.selected_exchange.is_some());
+    }
+
+    #[test]
+    fn closing_the_project_resets_network_state() {
+        let (_dir, mut app) = app();
+        let project = project("demo");
+        app.handle_outcome(OpOutcome::Opened {
+            project: project.clone(),
+        });
+        app.handle_outcome(OpOutcome::ProxyStarted {
+            project_id: project.id,
+            addr: "127.0.0.1:8080".parse().unwrap(),
+        });
+        app.handle_outcome(OpOutcome::Closed {
+            project_id: project.id,
+        });
+        assert_eq!(app.screen, Screen::Launcher);
+        assert!(matches!(app.proxy_state, ProxyState::Stopped));
+        assert!(app.history.rows.is_empty());
+        assert!(app.scope.rules.is_empty());
+    }
+
+    #[test]
+    fn exchange_events_mark_history_dirty_and_status() {
+        let (_dir, mut app) = app();
+        let project = project("demo");
+        app.handle_outcome(OpOutcome::Opened {
+            project: project.clone(),
+        });
+        app.record_event(AppEvent::ExchangeCaptured {
+            project_id: project.id,
+            summary: summary("GET", 200),
+        });
+        assert!(app.history.dirty);
     }
 }
