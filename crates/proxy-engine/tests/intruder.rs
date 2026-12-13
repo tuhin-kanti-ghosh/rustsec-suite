@@ -58,7 +58,7 @@ async fn spawn_multi_origin(response: &[u8]) -> u16 {
                 let mut buf = vec![0u8; 8192];
                 loop {
                     match timeout(Duration::from_millis(200), stream.read(&mut buf)).await {
-                        Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+                        Ok(Ok(0) | Err(_)) | Err(_) => break,
                         Ok(Ok(_)) => {}
                     }
                 }
@@ -114,7 +114,7 @@ async fn payloads_round_trip_and_are_recorded() {
     let results = store.list_intruder_results(run_id).await.unwrap();
     assert_eq!(results.len(), 3);
     let mut payloads: Vec<&str> = results.iter().map(|r| r.payload.as_str()).collect();
-    payloads.sort();
+    payloads.sort_unstable();
     assert_eq!(payloads, vec!["a", "b", "c"]);
     for result in &results {
         assert_eq!(result.status, Some(200));
@@ -133,7 +133,7 @@ async fn payloads_round_trip_and_are_recorded() {
         .unwrap()
         .unwrap();
     assert_eq!(one.source, TrafficSource::Intruder);
-    assert!(one.request.target.contains("{{payload}}") == false);
+    assert!(!one.request.target.contains("{{payload}}"));
 }
 
 #[tokio::test]
