@@ -1,7 +1,10 @@
 use std::str::FromStr;
 
 use chrono::Utc;
-use rustsec_common::{Finding, FindingId, FindingStatus, RequestId, ScanRun, ScanRunId, Severity};
+use rustsec_common::{
+    Finding, FindingId, FindingStatus, RequestId, ScanMode, ScanRun, ScanRunId, ScanRunSummary,
+    Severity,
+};
 use sqlx::Row;
 
 use crate::{
@@ -88,6 +91,17 @@ impl ProjectStore {
         Ok(true)
     }
 
+    pub async fn list_scan_runs(&self, limit: u32) -> Result<Vec<ScanRunSummary>, StorageError> {
+        let rows = sqlx::query(
+            "SELECT id, started_at, finished_at, mode, status, targets_checked, findings_created, error
+             FROM scan_runs ORDER BY started_at DESC, id DESC LIMIT ?",
+        )
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(row_to_scan_run).collect()
+    }
+
     pub async fn list_findings(
         &self,
         severity: Option<Severity>,
@@ -123,6 +137,37 @@ impl ProjectStore {
         .await?;
         row.as_ref().map(row_to_finding).transpose()
     }
+}
+
+fn row_to_scan_run(row: &sqlx::sqlite::SqliteRow) -> Result<ScanRunSummary, StorageError> {
+    let id_text: String = row.try_get("id")?;
+    let id = id_text
+        .parse::<ScanRunId>()
+        .map_err(|e| corrupt("scan_runs", format!("invalid run id {id_text:?}: {e}")))?;
+    let started_text: String = row.try_get("started_at")?;
+    let finished_text: Option<String> = row.try_get("finished_at")?;
+    let mode_text: String = row.try_get("mode")?;
+    let mode = ScanMode::from_str(&mode_text)
+        .map_err(|e| corrupt("scan_runs", format!("invalid mode {mode_text:?}: {e}")))?;
+    Ok(ScanRunSummary {
+        id,
+        started_at: parse_timestamp(&started_text, "scan_runs.started_at")?,
+        finished_at: finished_text
+            .as_deref()
+            .map(|text| parse_timestamp(text, "scan_runs.finished_at"))
+            .transpose()?,
+        mode,
+        status: row.try_get("status")?,
+        targets_checked: u32::try_from(nonneg(row.try_get::<i64, _>("targets_checked")?))
+            .unwrap_or(u32::MAX),
+        findings_created: u32::try_from(nonneg(row.try_get::<i64, _>("findings_created")?))
+            .unwrap_or(u32::MAX),
+        error: row.try_get("error")?,
+    })
+}
+
+fn nonneg(value: i64) -> u64 {
+    u64::try_from(value.max(0)).unwrap_or(0)
 }
 
 fn corrupt(context: &'static str, detail: String) -> StorageError {

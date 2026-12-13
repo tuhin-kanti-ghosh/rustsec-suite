@@ -11,7 +11,7 @@ pub use capture::{
     BodyRef, CapturedExchange, CapturedRequest, CapturedResponse, DirectRequest, ExchangeDetail,
     ExchangeSummary, ExchangeTiming, Finding, FindingStatus, HeaderField, HistoryFilter,
     HttpVersion, IntruderResultSummary, IntruderRun, Note, NoteParent, ScanMode, ScanRun,
-    ScanRunStatus, ScopeStatus, Severity, SiteMapNode, TrafficSource,
+    ScanRunStatus, ScanRunSummary, ScopeStatus, Severity, SiteMapNode, TrafficSource,
 };
 pub use fs::{create_private_dir, ensure_private_dir, write_private_file_atomic};
 pub use ids::{

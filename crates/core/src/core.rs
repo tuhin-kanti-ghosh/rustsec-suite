@@ -8,10 +8,10 @@ use std::{
 use chrono::Utc;
 use rustsec_common::{
     BodyRef, CaInfo, CapturedExchange, DirectRequest, ExchangeDetail, ExchangeSummary, Finding,
-    FindingId, FindingStatus, HistoryFilter, NewProject, ProjectId, ProjectSummary, ProxyMetrics,
-    ProxyState, RequestId, ScanMode, ScanRun, ScanRunId, ScanRunStatus, ScopeKind, ScopePolicy,
-    ScopeRule, ScopeSpec, Severity, SiteMapNode, create_private_dir, ensure_private_dir,
-    normalize_description, normalize_project_name, slugify,
+    FindingId, FindingStatus, HistoryFilter, NewProject, Note, NoteId, NoteParent, ProjectId,
+    ProjectSummary, ProxyMetrics, ProxyState, RequestId, ScanMode, ScanRun, ScanRunId,
+    ScanRunStatus, ScopeKind, ScopePolicy, ScopeRule, ScopeSpec, Severity, SiteMapNode,
+    create_private_dir, ensure_private_dir, normalize_description, normalize_project_name, slugify,
 };
 use rustsec_configuration::{AppConfig, AppPaths};
 use rustsec_event_system::{AppEvent, EventBus};
@@ -749,6 +749,88 @@ impl SuiteCore {
             handle.cancel();
             drop(handle);
         }
+    }
+
+    pub async fn list_notes(
+        &self,
+        project_id: ProjectId,
+        parent: NoteParent,
+    ) -> Result<Vec<Note>, CoreError> {
+        let store = self.active_store(project_id)?;
+        Ok(store.list_notes(parent).await?)
+    }
+
+    pub async fn add_note(
+        &self,
+        project_id: ProjectId,
+        parent: NoteParent,
+        body: &str,
+    ) -> Result<Note, CoreError> {
+        let store = self.active_store(project_id)?;
+        let body = body.trim();
+        if body.is_empty() {
+            return Err(CoreError::InvalidRequest("note body is empty".into()));
+        }
+        if body.chars().count() > 10_000 {
+            return Err(CoreError::InvalidRequest(
+                "note body exceeds 10000 characters".into(),
+            ));
+        }
+        let now = chrono::DateTime::from_timestamp_millis(Utc::now().timestamp_millis())
+            .unwrap_or_else(Utc::now);
+        let note = Note {
+            id: NoteId::generate(),
+            parent,
+            body: body.to_owned(),
+            created_at: now,
+            updated_at: now,
+        };
+        store.insert_note(&note).await?;
+        Ok(note)
+    }
+
+    pub async fn delete_note(
+        &self,
+        project_id: ProjectId,
+        note_id: NoteId,
+    ) -> Result<bool, CoreError> {
+        let store = self.active_store(project_id)?;
+        Ok(store.delete_note(note_id).await?)
+    }
+
+    pub async fn generate_report(
+        &self,
+        project_id: ProjectId,
+        include_false_positives: bool,
+    ) -> Result<(std::path::PathBuf, usize), CoreError> {
+        let summary = self.active_summary(project_id)?;
+        let store = self.active_store(project_id)?;
+        let scope_rules = store.list_scope_rules().await?;
+        let findings = store.list_findings(None, None).await?;
+        let runs = store.list_scan_runs(20).await?;
+        let included = findings
+            .iter()
+            .filter(|f| include_false_positives || f.status != FindingStatus::FalsePositive)
+            .count();
+        let generated_at = Utc::now();
+        let html = crate::report::render_report(
+            &summary.name,
+            generated_at,
+            &scope_rules,
+            &findings,
+            &runs,
+            include_false_positives,
+        );
+        let project_dir = summary
+            .path
+            .parent()
+            .ok_or_else(|| CoreError::InvalidRequest("project path has no directory".into()))?;
+        let reports_dir = project_dir.join("reports");
+        rustsec_common::ensure_private_dir(&reports_dir)?;
+        let filename = format!("report-{}.html", generated_at.format("%Y%m%d-%H%M%S"));
+        let path = reports_dir.join(filename);
+        rustsec_common::write_private_file_atomic(&path, html.as_bytes())?;
+        Ok((path, included))
     }
 
     pub fn stop_proxy(&self) -> Option<ProjectId> {

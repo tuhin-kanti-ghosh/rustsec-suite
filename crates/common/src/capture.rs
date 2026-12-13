@@ -458,6 +458,19 @@ pub enum NoteParent {
     Finding(crate::FindingId),
 }
 
+/// One finished-or-running scan run as shown in reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanRunSummary {
+    pub id: crate::ScanRunId,
+    pub started_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub mode: ScanMode,
+    pub status: String,
+    pub targets_checked: u32,
+    pub findings_created: u32,
+    pub error: Option<String>,
+}
+
 /// One operator note attached to an exchange or a finding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Note {

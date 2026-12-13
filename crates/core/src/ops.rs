@@ -8,9 +8,9 @@ use std::net::SocketAddr;
 
 use rustsec_common::{
     CaInfo, CapturedExchange, DirectRequest, ExchangeDetail, ExchangeSummary, Finding, FindingId,
-    FindingStatus, HistoryFilter, IntruderResultSummary, IntruderRunId, NewProject, ProjectId,
-    ProjectSummary, ProxyMetrics, ProxyState, RequestId, ScanMode, ScanRunId, ScanRunStatus,
-    ScopeKind, ScopeRule, ScopeRuleId, Severity, SiteMapNode,
+    FindingStatus, HistoryFilter, IntruderResultSummary, IntruderRunId, NewProject, Note, NoteId,
+    NoteParent, ProjectId, ProjectSummary, ProxyMetrics, ProxyState, RequestId, ScanMode,
+    ScanRunId, ScanRunStatus, ScopeKind, ScopeRule, ScopeRuleId, Severity, SiteMapNode,
 };
 use rustsec_configuration::{AppConfig, AppPaths};
 use rustsec_event_system::EventBus;
@@ -112,6 +112,23 @@ pub enum OpRequest {
         project_id: ProjectId,
         finding_id: FindingId,
         status: FindingStatus,
+    },
+    ListNotes {
+        project_id: ProjectId,
+        parent: NoteParent,
+    },
+    AddNote {
+        project_id: ProjectId,
+        parent: NoteParent,
+        body: String,
+    },
+    DeleteNote {
+        project_id: ProjectId,
+        note_id: NoteId,
+    },
+    GenerateReport {
+        project_id: ProjectId,
+        include_false_positives: bool,
     },
 }
 
@@ -232,6 +249,23 @@ pub enum OpOutcome {
     FindingUpdated {
         project_id: ProjectId,
         finding: Finding,
+    },
+    Notes {
+        project_id: ProjectId,
+        notes: Vec<Note>,
+    },
+    NoteAdded {
+        project_id: ProjectId,
+        note: Note,
+    },
+    NoteDeleted {
+        project_id: ProjectId,
+        note_id: NoteId,
+    },
+    ReportGenerated {
+        project_id: ProjectId,
+        path: std::path::PathBuf,
+        findings_included: usize,
     },
     Failed {
         message: String,
@@ -577,6 +611,44 @@ async fn handle_network(core: &SuiteCore, request: OpRequest) -> OpOutcome {
             Ok(finding) => OpOutcome::FindingUpdated {
                 project_id,
                 finding,
+            },
+            Err(error) => failed(&error),
+        },
+        OpRequest::ListNotes { project_id, parent } => {
+            match core.list_notes(project_id, parent).await {
+                Ok(notes) => OpOutcome::Notes { project_id, notes },
+                Err(error) => failed(&error),
+            }
+        }
+        OpRequest::AddNote {
+            project_id,
+            parent,
+            body,
+        } => match core.add_note(project_id, parent, &body).await {
+            Ok(note) => OpOutcome::NoteAdded { project_id, note },
+            Err(error) => failed(&error),
+        },
+        OpRequest::DeleteNote {
+            project_id,
+            note_id,
+        } => match core.delete_note(project_id, note_id).await {
+            Ok(_) => OpOutcome::NoteDeleted {
+                project_id,
+                note_id,
+            },
+            Err(error) => failed(&error),
+        },
+        OpRequest::GenerateReport {
+            project_id,
+            include_false_positives,
+        } => match core
+            .generate_report(project_id, include_false_positives)
+            .await
+        {
+            Ok((path, findings_included)) => OpOutcome::ReportGenerated {
+                project_id,
+                path,
+                findings_included,
             },
             Err(error) => failed(&error),
         },

@@ -860,6 +860,10 @@ impl SuiteApp {
                     }
                 }
             }
+            OpOutcome::Notes { .. }
+            | OpOutcome::NoteAdded { .. }
+            | OpOutcome::NoteDeleted { .. }
+            | OpOutcome::ReportGenerated { .. } => {}
             OpOutcome::RepeaterSent { exchange, .. } => {
                 self.repeater.result = Some(exchange);
                 self.set_success("Repeater request sent");
