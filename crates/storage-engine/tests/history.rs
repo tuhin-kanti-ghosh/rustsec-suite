@@ -226,3 +226,13 @@ async fn purge_removes_only_expired_rows() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].host, "new.test");
 }
+
+#[tokio::test]
+async fn repeater_source_roundtrips() {
+    let (_dir, _path, store) = open_store().await;
+    let mut exchange = exchange_fixture("GET", "example.com", "/", 200);
+    exchange.source = TrafficSource::Repeater;
+    store.insert_exchange(&exchange).await.unwrap();
+    let loaded = store.exchange(exchange.id).await.unwrap().unwrap();
+    assert_eq!(loaded.source, TrafficSource::Repeater);
+}

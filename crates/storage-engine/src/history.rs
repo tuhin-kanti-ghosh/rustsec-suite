@@ -39,7 +39,10 @@ impl ProjectStore {
         )
         .bind(exchange.id.to_string())
         .bind(format_timestamp(exchange.started_at))
-        .bind("proxy")
+        .bind(match exchange.source {
+            TrafficSource::Proxy => "proxy",
+            TrafficSource::Repeater => "repeater",
+        })
         .bind(scope_status_str(exchange.scope))
         .bind(&exchange.scheme)
         .bind(&exchange.host)
@@ -198,7 +201,19 @@ impl ProjectStore {
         Ok(Some(CapturedExchange {
             id: parsed_id,
             started_at: parse_timestamp(&started_text, "http_exchanges.started_at")?,
-            source: TrafficSource::Proxy,
+            source: {
+                let text: String = row.try_get("source")?;
+                match text.as_str() {
+                    "proxy" => TrafficSource::Proxy,
+                    "repeater" => TrafficSource::Repeater,
+                    other => {
+                        return Err(StorageError::CorruptData {
+                            context: "http_exchanges",
+                            detail: format!("invalid source {other:?}"),
+                        });
+                    }
+                }
+            },
             scope: {
                 let text: String = row.try_get("scope_status")?;
                 parse_scope_status(&text).ok_or_else(|| StorageError::CorruptData {

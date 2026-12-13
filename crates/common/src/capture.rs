@@ -15,6 +15,21 @@ pub enum HttpVersion {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrafficSource {
     Proxy,
+    Repeater,
+}
+
+/// A request composed in the Repeater: structured fields the send engine
+/// serializes onto the wire. Headers carry no framing/Host guarantees; the
+/// engine canonicalizes both at send time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectRequest {
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+    pub method: String,
+    pub origin_form: String,
+    pub headers: Vec<HeaderField>,
+    pub body: Vec<u8>,
 }
 
 /// Scope decision recorded for an exchange.

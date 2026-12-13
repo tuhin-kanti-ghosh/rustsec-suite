@@ -8,8 +8,9 @@ pub mod proxy;
 pub mod scope;
 
 pub use capture::{
-    BodyRef, CapturedExchange, CapturedRequest, CapturedResponse, ExchangeDetail, ExchangeSummary,
-    ExchangeTiming, HeaderField, HistoryFilter, HttpVersion, ScopeStatus, TrafficSource,
+    BodyRef, CapturedExchange, CapturedRequest, CapturedResponse, DirectRequest, ExchangeDetail,
+    ExchangeSummary, ExchangeTiming, HeaderField, HistoryFilter, HttpVersion, ScopeStatus,
+    TrafficSource,
 };
 pub use fs::{create_private_dir, ensure_private_dir, write_private_file_atomic};
 pub use ids::{IdParseError, ProjectId, RequestId, ScopeRuleId};
