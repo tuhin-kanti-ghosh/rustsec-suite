@@ -14,7 +14,7 @@ use crate::TlsError;
 const CA_DIR_NAME: &str = "ca";
 const CERT_FILE: &str = "rustsec-ca.crt";
 const KEY_FILE: &str = "rustsec-ca.key";
-const CA_COMMON_NAME: &str = "RustSec Suite Local CA";
+pub(crate) const CA_COMMON_NAME: &str = "RustSec Suite Local CA";
 const CA_VALIDITY_DAYS: i64 = 3650;
 
 /// Generated or loaded CA material. The key is only ever written to its
@@ -24,9 +24,7 @@ pub struct CaMaterial {
     info: CaInfo,
     cert_der: Vec<u8>,
     cert_pem: String,
-    // Read by authority.rs leaf signing (Task 2).
-    #[allow(dead_code)]
-    key_pem: String,
+    pub(crate) key_pem: String,
 }
 
 impl CaMaterial {

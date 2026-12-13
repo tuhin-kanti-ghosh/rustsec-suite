@@ -12,9 +12,13 @@ workspace = true
 chrono.workspace = true
 rcgen.workspace = true
 rustsec-common.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+tokio-rustls.workspace = true
 sha2.workspace = true
 time.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+tokio.workspace = true
