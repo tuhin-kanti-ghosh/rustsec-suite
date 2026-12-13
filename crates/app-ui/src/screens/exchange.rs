@@ -75,6 +75,7 @@ impl SuiteApp {
             return;
         };
         let exchange = &detail.exchange;
+        self.ensure_notes_loaded(rustsec_common::NoteParent::Exchange(exchange.id));
 
         egui::ScrollArea::vertical()
             .auto_shrink([false; 2])
@@ -222,6 +223,19 @@ impl SuiteApp {
                         }
                     }
                 });
+                ui.add_space(10.0);
+                if let Some(project) = self.open_project.clone() {
+                    let notes = self.exchange_notes.clone();
+                    let parent_id = exchange.id;
+                    widgets::card(ui, |ui| {
+                        self.notes_section(
+                            ui,
+                            project.id,
+                            rustsec_common::NoteParent::Exchange(parent_id),
+                            &notes,
+                        );
+                    });
+                }
             });
     }
 }

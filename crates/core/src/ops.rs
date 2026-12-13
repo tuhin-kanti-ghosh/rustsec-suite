@@ -252,6 +252,7 @@ pub enum OpOutcome {
     },
     Notes {
         project_id: ProjectId,
+        parent: NoteParent,
         notes: Vec<Note>,
     },
     NoteAdded {
@@ -616,7 +617,11 @@ async fn handle_network(core: &SuiteCore, request: OpRequest) -> OpOutcome {
         },
         OpRequest::ListNotes { project_id, parent } => {
             match core.list_notes(project_id, parent).await {
-                Ok(notes) => OpOutcome::Notes { project_id, notes },
+                Ok(notes) => OpOutcome::Notes {
+                    project_id,
+                    parent,
+                    notes,
+                },
                 Err(error) => failed(&error),
             }
         }

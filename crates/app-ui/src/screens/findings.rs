@@ -23,6 +23,10 @@ impl SuiteApp {
             return;
         };
 
+        if let Some(selected) = self.findings.selected.clone() {
+            self.ensure_notes_loaded(rustsec_common::NoteParent::Finding(selected.id));
+        }
+
         egui::ScrollArea::vertical()
             .auto_shrink([false; 2])
             .show(ui, |ui| {
@@ -87,6 +91,28 @@ impl SuiteApp {
                         status: self.findings.status_filter,
                     });
                 }
+                ui.add_space(10.0);
+                widgets::card(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let mut include_fp = self.include_false_positives;
+                        if ui
+                            .checkbox(&mut include_fp, "Include false positives")
+                            .changed()
+                        {
+                            self.include_false_positives = include_fp;
+                        }
+                        if widgets::primary_button(ui, "Export report").clicked() {
+                            self.submit(OpRequest::GenerateReport {
+                                project_id: project.id,
+                                include_false_positives: self.include_false_positives,
+                            });
+                        }
+                    });
+                    widgets::muted(
+                        ui,
+                        "Writes a self-contained HTML report into the project reports/ directory.",
+                    );
+                });
                 ui.add_space(10.0);
 
                 if self.findings.rows.is_empty() {
@@ -226,6 +252,14 @@ impl SuiteApp {
                     set_status(self, FindingStatus::Open);
                 }
             });
+            ui.add_space(10.0);
+            let notes = self.finding_notes.clone();
+            self.notes_section(
+                ui,
+                project_id,
+                rustsec_common::NoteParent::Finding(finding.id),
+                &notes,
+            );
         });
     }
 }

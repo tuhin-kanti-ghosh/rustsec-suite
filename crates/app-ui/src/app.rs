@@ -6,8 +6,8 @@ use eframe::App;
 use egui::{Align, Align2, Key, Layout, RichText};
 use rustsec_common::{
     CaInfo, CapturedExchange, ExchangeDetail, ExchangeSummary, Finding, FindingStatus,
-    HistoryFilter, IntruderResultSummary, IntruderRunId, ProjectSummary, ProxyMetrics, ProxyState,
-    RequestId, ScanRunId, ScopeKind, ScopeRule, Severity, SiteMapNode,
+    HistoryFilter, IntruderResultSummary, IntruderRunId, Note, NoteParent, ProjectSummary,
+    ProxyMetrics, ProxyState, RequestId, ScanRunId, ScopeKind, ScopeRule, Severity, SiteMapNode,
 };
 use rustsec_configuration::{AppConfig, AppPaths, Theme};
 use rustsec_core::{CoreOps, OpOutcome, OpRequest, SubmitError};
@@ -255,6 +255,11 @@ pub struct SuiteApp {
     pub(crate) intruder: IntruderState,
     pub(crate) target: TargetState,
     pub(crate) findings: FindingsState,
+    pub(crate) exchange_notes: Vec<Note>,
+    pub(crate) finding_notes: Vec<Note>,
+    pub(crate) notes_loaded_for: Option<NoteParent>,
+    pub(crate) note_draft: String,
+    pub(crate) include_false_positives: bool,
     pub(crate) proxy_warnings: usize,
     last_status_poll: Option<Instant>,
     applied_theme: Option<Theme>,
@@ -295,6 +300,11 @@ impl SuiteApp {
             intruder: IntruderState::default(),
             target: TargetState::default(),
             findings: FindingsState::default(),
+            exchange_notes: Vec::new(),
+            finding_notes: Vec::new(),
+            notes_loaded_for: None,
+            note_draft: String::new(),
+            include_false_positives: false,
             proxy_warnings: 0,
             last_status_poll: None,
             applied_theme: None,
@@ -397,6 +407,11 @@ impl SuiteApp {
         self.intruder = IntruderState::default();
         self.target = TargetState::default();
         self.findings = FindingsState::default();
+        self.exchange_notes.clear();
+        self.finding_notes.clear();
+        self.notes_loaded_for = None;
+        self.note_draft.clear();
+        self.include_false_positives = false;
     }
 
     pub(crate) fn open_repeater_blank(&mut self) {
@@ -860,10 +875,46 @@ impl SuiteApp {
                     }
                 }
             }
-            OpOutcome::Notes { .. }
-            | OpOutcome::NoteAdded { .. }
-            | OpOutcome::NoteDeleted { .. }
-            | OpOutcome::ReportGenerated { .. } => {}
+            OpOutcome::Notes { parent, notes, .. } => {
+                match parent {
+                    NoteParent::Exchange(_) => self.exchange_notes = notes,
+                    NoteParent::Finding(_) => self.finding_notes = notes,
+                }
+                self.notes_loaded_for = Some(parent);
+            }
+            OpOutcome::NoteAdded {
+                project_id, note, ..
+            } => {
+                if self.is_active_project(project_id) {
+                    match note.parent {
+                        NoteParent::Exchange(_) => self.exchange_notes.insert(0, note.clone()),
+                        NoteParent::Finding(_) => self.finding_notes.insert(0, note.clone()),
+                    }
+                    self.notes_loaded_for = Some(note.parent);
+                    self.note_draft.clear();
+                }
+            }
+            OpOutcome::NoteDeleted {
+                project_id,
+                note_id,
+            } => {
+                if self.is_active_project(project_id) {
+                    self.exchange_notes.retain(|note| note.id != note_id);
+                    self.finding_notes.retain(|note| note.id != note_id);
+                }
+            }
+            OpOutcome::ReportGenerated {
+                project_id,
+                path,
+                findings_included,
+            } => {
+                if self.is_active_project(project_id) {
+                    self.set_success(format!(
+                        "Report written to {} ({findings_included} findings)",
+                        path.display()
+                    ));
+                }
+            }
             OpOutcome::RepeaterSent { exchange, .. } => {
                 self.repeater.result = Some(exchange);
                 self.set_success("Repeater request sent");
@@ -1613,5 +1664,35 @@ mod tests {
             app.findings.rows[0].status,
             rustsec_common::FindingStatus::Acknowledged
         );
+    }
+
+    #[test]
+    fn notes_outcomes_fill_and_trim_lists() {
+        let (_dir, mut app) = app();
+        let project = project("demo");
+        app.handle_outcome(OpOutcome::Opened {
+            project: project.clone(),
+        });
+        let parent = rustsec_common::NoteParent::Exchange(rustsec_common::RequestId::generate());
+        let note = rustsec_common::Note {
+            id: rustsec_common::NoteId::generate(),
+            parent,
+            body: "looks fine".into(),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        app.handle_outcome(OpOutcome::Notes {
+            project_id: project.id,
+            parent,
+            notes: vec![note.clone()],
+        });
+        assert_eq!(app.exchange_notes.len(), 1);
+        assert_eq!(app.notes_loaded_for, Some(parent));
+
+        app.handle_outcome(OpOutcome::NoteDeleted {
+            project_id: project.id,
+            note_id: note.id,
+        });
+        assert!(app.exchange_notes.is_empty());
     }
 }

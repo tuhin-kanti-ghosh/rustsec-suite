@@ -2,6 +2,7 @@ mod exchange;
 mod findings;
 mod history;
 mod intruder;
+mod notes;
 mod project;
 mod projects;
 mod repeater;
