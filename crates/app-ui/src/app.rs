@@ -612,6 +612,9 @@ impl SuiteApp {
                     "TLS interception disabled"
                 });
             }
+            OpOutcome::IntruderStarted { .. }
+            | OpOutcome::IntruderStatus { .. }
+            | OpOutcome::IntruderResults { .. } => {}
             OpOutcome::RepeaterSent { exchange, .. } => {
                 self.repeater.result = Some(exchange);
                 self.set_success("Repeater request sent");

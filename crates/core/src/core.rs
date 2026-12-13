@@ -14,7 +14,7 @@ use rustsec_common::{
 };
 use rustsec_configuration::{AppConfig, AppPaths};
 use rustsec_event_system::{AppEvent, EventBus};
-use rustsec_proxy::{ProxyHandle, ProxySettings};
+use rustsec_proxy::{IntruderHandle, IntruderRunStatus, IntruderSpec, ProxyHandle, ProxySettings};
 use rustsec_storage::{GlobalStore, ProjectMetadata, ProjectStore};
 use rustsec_tls::InterceptionAuthority;
 
@@ -51,6 +51,7 @@ pub struct SuiteCore {
     events: EventBus,
     active: RwLock<Option<ActiveProject>>,
     proxy: RwLock<Option<RunningProxy>>,
+    intruder: RwLock<Option<IntruderHandle>>,
 }
 
 impl SuiteCore {
@@ -69,6 +70,7 @@ impl SuiteCore {
             events,
             active: RwLock::new(None),
             proxy: RwLock::new(None),
+            intruder: RwLock::new(None),
         })
     }
 
@@ -152,6 +154,7 @@ impl SuiteCore {
     pub async fn open_project(&self, id: ProjectId) -> Result<ProjectSummary, CoreError> {
         // Switching projects stops the old proxy and closes its store first.
         self.stop_proxy();
+        self.stop_intruder();
         self.close_active_store().await;
 
         let summary = self
@@ -239,6 +242,7 @@ impl SuiteCore {
             .as_ref()
             .is_some_and(|active| active.id == id);
         if is_active {
+            self.stop_intruder();
             self.close_active_store().await;
         }
         self.events.emit(AppEvent::ProjectClosed { project_id: id });
@@ -419,6 +423,100 @@ impl SuiteCore {
             summary: exchange.summary(),
         });
         Ok(exchange)
+    }
+
+    pub async fn start_intruder(
+        &self,
+        project_id: ProjectId,
+        template: &DirectRequest,
+        payloads: Vec<String>,
+    ) -> Result<(rustsec_common::IntruderRunId, u32), CoreError> {
+        let summary = self.active_summary(project_id)?;
+        {
+            let guard = self.intruder.read().unwrap_or_else(PoisonError::into_inner);
+            if guard.as_ref().is_some_and(|handle| handle.status().running) {
+                return Err(CoreError::Proxy(rustsec_proxy::ProxyError::Runtime(
+                    "an intruder run is already in progress".into(),
+                )));
+            }
+        }
+        if payloads.is_empty() {
+            return Err(CoreError::InvalidRequest("payload list is empty".into()));
+        }
+        if payloads.len() > rustsec_proxy::MAX_PAYLOADS {
+            return Err(CoreError::InvalidRequest(format!(
+                "payload list exceeds the maximum of {}",
+                rustsec_proxy::MAX_PAYLOADS
+            )));
+        }
+        if !rustsec_proxy::template_has_marker(template) {
+            return Err(CoreError::InvalidRequest(format!(
+                "template contains no {} marker",
+                rustsec_proxy::MARKER
+            )));
+        }
+        let store = self.active_store(project_id)?;
+        let rules = store.list_scope_rules().await?;
+        let allow_private_targets = store.metadata().await?.allow_private_targets;
+        let config = self.config();
+        let spec = IntruderSpec {
+            template: template.clone(),
+            payloads,
+            policy: ScopePolicy {
+                rules,
+                allow_private_targets,
+            },
+            settings: rustsec_proxy::DirectSettings {
+                connect_timeout: Duration::from_secs(config.proxy.connection_timeout_secs),
+                request_timeout: Duration::from_secs(config.proxy.request_timeout_secs),
+                capture_limit: config.storage.max_body_bytes,
+                tls_client_config: None,
+            },
+        };
+        let total = u32::try_from(spec.payloads.len()).unwrap_or(u32::MAX);
+        let (handle, run_id) =
+            IntruderHandle::start(spec, project_id, summary.path.clone(), &self.events)?;
+        *self
+            .intruder
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(handle);
+        Ok((run_id, total))
+    }
+
+    pub fn intruder_status(&self) -> Option<IntruderRunStatus> {
+        self.intruder
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(IntruderHandle::status)
+    }
+
+    pub fn cancel_intruder(&self) {
+        let guard = self.intruder.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(handle) = guard.as_ref() {
+            handle.cancel();
+        }
+    }
+
+    fn stop_intruder(&self) {
+        let handle = self
+            .intruder
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(handle) = handle {
+            handle.cancel();
+            drop(handle);
+        }
+    }
+
+    pub async fn list_intruder_results(
+        &self,
+        project_id: ProjectId,
+        run_id: rustsec_common::IntruderRunId,
+    ) -> Result<Vec<rustsec_common::IntruderResultSummary>, CoreError> {
+        let store = self.active_store(project_id)?;
+        Ok(store.list_intruder_results(run_id).await?)
     }
 
     pub fn stop_proxy(&self) -> Option<ProjectId> {

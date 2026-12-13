@@ -8,8 +8,8 @@ use std::net::SocketAddr;
 
 use rustsec_common::{
     CaInfo, CapturedExchange, DirectRequest, ExchangeDetail, ExchangeSummary, HistoryFilter,
-    NewProject, ProjectId, ProjectSummary, ProxyMetrics, ProxyState, RequestId, ScopeKind,
-    ScopeRule, ScopeRuleId,
+    IntruderResultSummary, IntruderRunId, NewProject, ProjectId, ProjectSummary, ProxyMetrics,
+    ProxyState, RequestId, ScopeKind, ScopeRule, ScopeRuleId,
 };
 use rustsec_configuration::{AppConfig, AppPaths};
 use rustsec_event_system::EventBus;
@@ -81,6 +81,17 @@ pub enum OpRequest {
     SendRepeater {
         project_id: ProjectId,
         request: DirectRequest,
+    },
+    StartIntruder {
+        project_id: ProjectId,
+        template: DirectRequest,
+        payloads: Vec<String>,
+    },
+    IntruderStatus,
+    CancelIntruder,
+    ListIntruderResults {
+        project_id: ProjectId,
+        run_id: IntruderRunId,
     },
 }
 
@@ -163,6 +174,19 @@ pub enum OpOutcome {
     RepeaterSent {
         project_id: ProjectId,
         exchange: Box<CapturedExchange>,
+    },
+    IntruderStarted {
+        project_id: ProjectId,
+        run_id: IntruderRunId,
+        total: u32,
+    },
+    IntruderStatus {
+        status: Option<rustsec_proxy::IntruderRunStatus>,
+    },
+    IntruderResults {
+        project_id: ProjectId,
+        run_id: IntruderRunId,
+        rows: Vec<IntruderResultSummary>,
     },
     Failed {
         message: String,
@@ -430,6 +454,37 @@ async fn handle_network(core: &SuiteCore, request: OpRequest) -> OpOutcome {
             },
             Err(error) => failed(&error),
         },
+        OpRequest::StartIntruder {
+            project_id,
+            template,
+            payloads,
+        } => match core.start_intruder(project_id, &template, payloads).await {
+            Ok((run_id, total)) => OpOutcome::IntruderStarted {
+                project_id,
+                run_id,
+                total,
+            },
+            Err(error) => failed(&error),
+        },
+        OpRequest::IntruderStatus => OpOutcome::IntruderStatus {
+            status: core.intruder_status(),
+        },
+        OpRequest::CancelIntruder => {
+            core.cancel_intruder();
+            OpOutcome::IntruderStatus {
+                status: core.intruder_status(),
+            }
+        }
+        OpRequest::ListIntruderResults { project_id, run_id } => {
+            match core.list_intruder_results(project_id, run_id).await {
+                Ok(rows) => OpOutcome::IntruderResults {
+                    project_id,
+                    run_id,
+                    rows,
+                },
+                Err(error) => failed(&error),
+            }
+        }
         _ => OpOutcome::Failed {
             message: "unhandled operation".into(),
         },
