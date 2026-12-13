@@ -17,6 +17,149 @@ pub enum TrafficSource {
     Proxy,
     Repeater,
     Intruder,
+    Scanner,
+}
+
+/// Severity of a scanner finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Severity {
+    Info,
+    Low,
+    Medium,
+    High,
+}
+
+impl Severity {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+}
+
+impl std::str::FromStr for Severity {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "info" => Ok(Self::Info),
+            "low" => Ok(Self::Low),
+            "medium" => Ok(Self::Medium),
+            "high" => Ok(Self::High),
+            other => Err(format!("invalid severity {other:?}")),
+        }
+    }
+}
+
+/// Triage status of a scanner finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FindingStatus {
+    Open,
+    Acknowledged,
+    FalsePositive,
+}
+
+impl FindingStatus {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Acknowledged => "acknowledged",
+            Self::FalsePositive => "false_positive",
+        }
+    }
+}
+
+impl std::str::FromStr for FindingStatus {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "open" => Ok(Self::Open),
+            "acknowledged" => Ok(Self::Acknowledged),
+            "false_positive" => Ok(Self::FalsePositive),
+            other => Err(format!("invalid finding status {other:?}")),
+        }
+    }
+}
+
+/// Whether a scan only analyzed stored traffic or also sent probes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScanMode {
+    Passive,
+    Active,
+}
+
+impl ScanMode {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Passive => "passive",
+            Self::Active => "active",
+        }
+    }
+}
+
+impl std::str::FromStr for ScanMode {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "passive" => Ok(Self::Passive),
+            "active" => Ok(Self::Active),
+            other => Err(format!("invalid scan mode {other:?}")),
+        }
+    }
+}
+
+/// Header row for one scan run (written at start, finalized at end).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScanRun {
+    pub id: crate::ScanRunId,
+    pub started_at: DateTime<Utc>,
+    pub mode: ScanMode,
+}
+
+/// Live progress snapshot for a running (active) scan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScanRunStatus {
+    pub run_id: crate::ScanRunId,
+    pub checked: u32,
+    pub total: u32,
+    pub running: bool,
+}
+
+/// One scanner finding against a target path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    pub id: crate::FindingId,
+    pub check_id: String,
+    pub title: String,
+    pub severity: Severity,
+    pub status: FindingStatus,
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+    pub path: String,
+    pub exchange_id: Option<RequestId>,
+    pub evidence: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// One derived site-map node: a unique scheme/host/port/path with counts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiteMapNode {
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+    pub path: String,
+    pub exchange_count: u32,
+    pub last_seen: DateTime<Utc>,
+    pub last_status: Option<u16>,
 }
 
 /// One intruder (payload fuzzing) run header.

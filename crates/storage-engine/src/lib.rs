@@ -6,6 +6,7 @@ mod history;
 mod intruder;
 mod pool;
 mod project;
+mod scanner_store;
 mod time;
 
 pub use error::StorageError;

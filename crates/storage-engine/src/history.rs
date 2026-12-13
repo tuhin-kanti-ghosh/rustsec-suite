@@ -43,6 +43,7 @@ impl ProjectStore {
             TrafficSource::Proxy => "proxy",
             TrafficSource::Repeater => "repeater",
             TrafficSource::Intruder => "intruder",
+            TrafficSource::Scanner => "scanner",
         })
         .bind(scope_status_str(exchange.scope))
         .bind(&exchange.scheme)
@@ -265,6 +266,7 @@ fn parse_source(row: &SqliteRow) -> Result<TrafficSource, StorageError> {
         "proxy" => Ok(TrafficSource::Proxy),
         "repeater" => Ok(TrafficSource::Repeater),
         "intruder" => Ok(TrafficSource::Intruder),
+        "scanner" => Ok(TrafficSource::Scanner),
         other => Err(StorageError::CorruptData {
             context: "http_exchanges",
             detail: format!("invalid source {other:?}"),
