@@ -8,6 +8,7 @@ mod error;
 mod forward;
 mod http;
 mod intruder;
+mod scanner;
 mod server;
 
 pub use client::{DirectSettings, send_direct};
