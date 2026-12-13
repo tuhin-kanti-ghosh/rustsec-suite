@@ -443,6 +443,10 @@ impl SuiteApp {
                     }
                 }
             }
+            AppEvent::IntruderProgress { .. } => {}
+            AppEvent::IntruderFinished { project_id, .. } => {
+                self.push_activity(Some(project_id), "Intruder run finished".to_owned());
+            }
             AppEvent::ProxyWarning {
                 project_id,
                 message,
