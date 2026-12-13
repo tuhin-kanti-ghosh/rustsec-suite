@@ -25,6 +25,7 @@ fn path_of(target: &str) -> String {
 /// Passive checks over one captured exchange. Pure: no traffic is sent and
 /// exchanges without a response yield nothing.
 #[must_use]
+#[allow(clippy::too_many_lines)]
 pub fn analyze_exchange(exchange: &CapturedExchange) -> Vec<Finding> {
     let Some(response) = &exchange.response else {
         return Vec::new();
@@ -97,7 +98,7 @@ pub fn analyze_exchange(exchange: &CapturedExchange) -> Vec<Finding> {
         let mut parts = text.split(';').map(str::trim);
         let name_value = parts.next().unwrap_or_default();
         let cookie_name = name_value.split('=').next().unwrap_or_default();
-        let attrs: Vec<String> = parts.map(|part| part.to_ascii_lowercase()).collect();
+        let attrs: Vec<String> = parts.map(str::to_ascii_lowercase).collect();
         let mut missing: Vec<&str> = Vec::new();
         if exchange.scheme == "https" && !attrs.iter().any(|a| a == "secure") {
             missing.push("Secure");
