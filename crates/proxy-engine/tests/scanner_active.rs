@@ -53,15 +53,16 @@ fn canned_response(request: &[u8], reflect: bool) -> Vec<u8> {
             let rest = &text[start + "rsecprobe=".len()..];
             let token: String = rest
                 .chars()
-                .take_while(|c| c.is_ascii_alphanumeric())
+                .take_while(char::is_ascii_alphanumeric)
                 .collect();
             body = format!("you said {token}").into_bytes();
         }
         if text.contains("Origin: https://probe.invalid") {
             headers.push_str("Access-Control-Allow-Origin: https://probe.invalid\r\n");
         }
-        if text.starts_with("TRACE") {
-            if let Some(line) = text.lines().find(|l| l.starts_with("X-Rsec-Probe:")) {
+        if text.starts_with("TRACE")
+            && let Some(line) = text.lines().find(|l| l.starts_with("X-Rsec-Probe:"))
+        {
                 body = line.as_bytes().to_vec();
                 headers.push_str(&format!(
                     "X-Rsec-Probe: {}\r\n",
@@ -90,7 +91,7 @@ async fn spawn_origin(reflect: bool) -> u16 {
                 let mut chunk = [0u8; 4096];
                 loop {
                     match timeout(Duration::from_millis(200), stream.read(&mut chunk)).await {
-                        Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+                        Ok(Ok(0) | Err(_)) | Err(_) => break,
                         Ok(Ok(n)) => buf.extend_from_slice(&chunk[..n]),
                     }
                 }

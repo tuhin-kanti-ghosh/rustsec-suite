@@ -212,7 +212,7 @@ fn active_scan_records_reflection_finding() {
                     Some(start) => {
                         let token: String = text[start + "rsecprobe=".len()..]
                             .chars()
-                            .take_while(|c| c.is_ascii_alphanumeric())
+                            .take_while(char::is_ascii_alphanumeric)
                             .collect();
                         format!("echo {token}")
                     }
