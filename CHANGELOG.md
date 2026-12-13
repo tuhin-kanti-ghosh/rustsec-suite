@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic
 versioning.
 
+## [0.4.0] - 2026-12-14
+
+### Added
+
+- Repeater: load any captured request into structured editing fields (scheme, host,
+  port, method, path, headers, body), send it directly with identical scope
+  enforcement, and view the response in place. Binary captured bodies can be resent
+  verbatim until edited.
+- Direct send engine in `rustsec-proxy` reusing the strict parser/framing and
+  resolve-and-connect scope path; every attempt is recorded as a
+  `source = repeater` exchange (including blocked, connect/TLS failures, and
+  malformed responses with partial heads retained).
+
+### Security
+
+- Stale user-supplied `Content-Length`/`Transfer-Encoding` and duplicate `Host`
+  headers are normalized away at send time; HTTPS sends always verify against
+  native roots.
+
 ## [0.3.0] - 2026-12-14
 
 ### Added

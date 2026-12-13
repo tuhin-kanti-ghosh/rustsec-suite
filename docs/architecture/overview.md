@@ -1,6 +1,6 @@
 # RustSec Suite — Architecture Overview
 
-Status: Phase 3 implemented (proxy, scope, history, CONNECT, TLS interception). This document describes
+Status: Phase 4 implemented (proxy, scope, history, CONNECT, TLS interception, Repeater). This document describes
 the target architecture and the decisions Phases 1-2 fix. Features described for later
 phases are explicitly marked as designed, not implemented.
 
@@ -169,6 +169,13 @@ Stopped -> Starting -> Running -> Draining -> Stopped
 
 Counters (connections, active requests, bytes, errors) are atomics sampled by the UI, not
 sent through the event bus. Lifecycle transitions are events.
+
+Phase 4 notes: the Repeater (`rustsec_proxy::client::send_direct`) reuses the
+proxy parser/framing/resolve path, canonicalizes Host and framing headers at
+send time, and records every attempt with `source = repeater` (no schema change;
+the stored source text is now faithful for both sources). Sends run on the core
+worker bounded by configured timeouts; TLS sends use the native-roots client
+config from `rustsec-tls`.
 
 ## 6. TLS interception workflow (Phase 3 implemented)
 

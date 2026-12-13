@@ -7,6 +7,7 @@
 | `0.1.x` (Phase 1) | Supported for security reports |
 | `0.2.x` (Phase 2) | Supported for security reports |
 | `0.3.x` (Phase 3) | Supported for security reports |
+| `0.4.x` (Phase 4) | Supported for security reports |
 
 ## Reporting a vulnerability
 
@@ -14,6 +15,20 @@ Do not open a public issue for a security problem. Use GitHub's private vulnerab
 reporting on the repository when it is available, or contact the maintainer privately
 through the repository profile. Include the affected version, reproduction steps, and the
 impact you believe is possible.
+
+## Phase 4 posture
+
+The Repeater sends operator-composed requests directly, bypassing any client.
+
+- Every send goes through the same scope evaluation as proxied traffic
+  (`check_host`, resolve-once, all-resolved-addresses private policy, checked
+  connects only) at send time, from the project's stored rules. Blocked sends are
+  recorded and nothing is transmitted.
+- Repeater HTTPS uses native-root validated TLS; there is no unverified mode.
+  User-supplied stale framing headers are stripped and recomputed, and the exact
+  sent head is stored as evidence.
+- Sends run on the core worker bounded by the configured timeouts; a slow origin
+  delays other core operations until it times out (recorded as an error row).
 
 ## Phase 3 posture
 

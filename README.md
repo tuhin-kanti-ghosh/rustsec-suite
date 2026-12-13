@@ -2,7 +2,7 @@
 
 A local, offline-first web application security workbench written in Rust.
 
-**Status: Phase 3.** Phases 1-2 (desktop shell, projects, scope-enforced HTTP/1.1
+**Status: Phase 4.** Phases 1-2 (desktop shell, projects, scope-enforced HTTP/1.1
 forward proxy with captured history and opaque CONNECT tunnels) are joined by optional
 TLS interception: with a locally generated CA installed in your client and interception
 enabled, HTTPS traffic is decrypted and captured like plaintext. The scanner,
@@ -39,13 +39,17 @@ intruder, and reporting are **not implemented**. No UI control pretends otherwis
   upstream TLS connection (OS native roots; verification is never disabled), and
   captures the decrypted exchange. Sensitive header values are masked in the detail
   view until explicitly revealed.
+- Repeater: load any captured request from the detail screen (or start blank), edit
+  method/host/port/path/headers/body, and send it directly. Sends are scope-checked
+  exactly like proxied traffic, support validated HTTPS, and every attempt is
+  recorded in history as a `repeater` exchange.
 
 ## Deliberately not implemented
 
 HTTP/2 or QUIC interception (ALPN is `http/1.1` only), upstream mutual TLS,
-bypassing certificate pinning, request editing/replay, WebSocket forwarding, client
-keep-alive (one exchange per connection), scanner, intruder, plugins, and report
-generation. Clients that pin certificates or require mTLS cannot be intercepted and
+bypassing certificate pinning, breakpoints/interception of live traffic, redirect
+following in the Repeater, WebSocket forwarding, client keep-alive (one exchange
+per connection), scanner, intruder, plugins, and report generation. Clients that pin certificates or require mTLS cannot be intercepted and
 fail with a recorded error.
 
 ## Using the proxy

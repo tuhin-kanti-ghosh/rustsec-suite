@@ -54,6 +54,8 @@ comment that explains why the alternative is worse, and keep it as narrow as pos
   `crates/core/tests/proxy_ops.rs` and `history_ops.rs`.
 - Proxy parser, framing, forwarding, and scope changes extend `crates/proxy-engine`
   unit tests and its raw-TCP integration suites with a local origin.
+- Direct-send (Repeater) changes extend `crates/proxy-engine/tests/repeater.rs`
+  and `crates/core/tests/repeater_ops.rs`.
 - Worker protocol changes extend `crates/core/tests/ops.rs`.
 - Schema changes add a new migration; never edit an applied migration.
 - UI state transitions extend the tests in `crates/app-ui/src/app.rs`.
