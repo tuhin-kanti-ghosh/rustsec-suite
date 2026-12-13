@@ -1,6 +1,6 @@
 # RustSec Suite — Architecture Overview
 
-Status: Phase 8 implemented (proxy, scope, history, CONNECT, TLS interception, Repeater, Intruder, Scanner, Reporting, WebSocket). This document describes
+Status: Phase 9 implemented (proxy, scope, history, CONNECT, TLS interception, Repeater, Intruder, Scanner, Reporting, WebSocket, Plugins). This document describes
 the target architecture and the decisions Phases 1-2 fix. Features described for later
 phases are explicitly marked as designed, not implemented.
 
@@ -200,6 +200,19 @@ Phase 8 notes: WebSocket upgrades are detected in the strict parser and
 relayed frame-by-frame after the 101 handshake; only frame metadata is
 stored (migration `0007`). Frame payloads stream through unbuffered and
 uninspected, preserving peer masking verbatim.
+
+Phase 9 notes: plugins are WASI command modules executed by
+`rustsec-plugins` on a dedicated OS thread (the sync preview1 linker cannot
+run inside a Tokio runtime), with fuel metering, a 64 MiB store limit, and a
+1 MiB stdout cap, and no preopens/env/args. The only hook is
+`transform_request_headers`, applied in the Repeater send path; plugin
+errors abort the send. Plugin files live under `<project>/plugins/`
+(migration `0008`).
+
+Remaining roadmap (designed-for but not implemented): breakpoints/interceptor
+for live proxy traffic, auth profiles, report templates, client keep-alive,
+and large-body file spill. These are documented here so the boundary is
+explicit rather than implied.
 
 ## 6. TLS interception workflow (Phase 3 implemented)
 

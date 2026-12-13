@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic
 versioning.
 
+## [0.9.0] - 2026-12-14
+
+### Added
+
+- Plugin system (`rustsec-plugins`): per-project WASM command modules run
+  under Wasmtime (preview1, fuel + memory limits, no host access) that
+  transform Repeater request headers via a JSON stdin/stdout contract.
+  Import validates wasm magic and size (16 MiB), copies the file into the
+  project, and enables immediately; failures abort the send visibly.
+
 ## [0.8.0] - 2026-12-14
 
 ### Added

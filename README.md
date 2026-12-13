@@ -2,7 +2,7 @@
 
 A local, offline-first web application security workbench written in Rust.
 
-**Status: Phase 8.** Phases 1-2 (desktop shell, projects, scope-enforced HTTP/1.1
+**Status: Phase 9.** Phases 1-2 (desktop shell, projects, scope-enforced HTTP/1.1
 forward proxy with captured history and opaque CONNECT tunnels) are joined by optional
 TLS interception: with a locally generated CA installed in your client and interception
 enabled, HTTPS traffic is decrypted and captured like plaintext. The scanner,
@@ -53,6 +53,10 @@ intruder, and reporting are **not implemented**. No UI control pretends otherwis
 - Notes on exchanges and findings, plus one-click HTML report export
   (scope, findings, scan history) written into the project `reports/`
   directory — evidence snippets only, false positives excluded by default.
+- Plugins: import per-project WASM modules (Wasmtime sandbox: no filesystem,
+  network, environment, or args; fuel + memory capped) that transform
+  Repeater request headers at send time. Plugin failures abort the send
+  visibly; nothing is transmitted untransformed after a plugin error.
 - WebSocket sessions through the proxy (plaintext or intercepted TLS): the
   101 handshake is recorded as an exchange and every frame's metadata
   (direction, opcode, length, masking) is stored — payloads never are.

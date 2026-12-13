@@ -22,6 +22,8 @@ locked in `Cargo.lock`.
 | `rustls` / `tokio-rustls` | 0.23 / 0.26 | Phase 3: TLS termination and upstream validated connections (ring provider). |
 | `rcgen` | 0.14 | Phase 3: local CA and per-host leaf certificate generation (ring crypto). |
 | `rustls-native-certs` | 0.8 | Phase 3: OS native root store for upstream verification. |
+| `wasmtime` / `wasmtime-wasi` | 24 | Phase 9: sandboxed plugin execution (preview1 commands, fuel/memory limits). |
+| `serde_json` | 1 | Plugin hook JSON contract (engine stdin/stdout). |
 | `httparse` | 1.10 | Phase 2: HTTP head tokenization only; all framing validation is owned by the proxy crate. |
 | `http` | 1.x | Phase 2: URI parsing and status reason phrases in the proxy crate. |
 | `sha2` | 0.10 | Phase 2: SHA-256 digests of captured bodies in the proxy crate. |

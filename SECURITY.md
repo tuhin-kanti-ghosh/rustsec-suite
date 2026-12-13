@@ -12,6 +12,7 @@
 | `0.6.x` (Phase 6) | Supported for security reports |
 | `0.7.x` (Phase 7) | Supported for security reports |
 | `0.8.x` (Phase 8) | Supported for security reports |
+| `0.9.x` (Phase 9) | Supported for security reports |
 
 ## Reporting a vulnerability
 
@@ -72,6 +73,16 @@ hostnames, paths, and security observations.
 WebSocket frame payloads are relayed but never stored or inspected; only
 metadata (direction/opcode/length/masking/FIN) is recorded. Peers must still
 mask/unmask per RFC 6455 — the proxy forwards frame bytes verbatim.
+
+## Phase 9 posture
+
+Plugins are untrusted code by definition and are treated that way: WASM
+command modules run under Wasmtime with fuel metering, a 64 MiB store memory
+limit, and 1 MiB stdout cap, with **no** preopened directories, network,
+environment, or arguments. Importing a plugin copies its bytes into the
+project plugins directory; only the operator's explicit enablement runs it,
+and only for Repeater sends. A trapping or malformed plugin fails the send
+with a visible error rather than falling back silently.
 
 ## Phase 3 posture
 
