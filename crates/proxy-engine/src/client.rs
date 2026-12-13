@@ -370,7 +370,7 @@ where
                 return finish_exchange!(None, None, Some("response head timed out".into()),);
             }
         };
-        match parse_response(&raw, &request.method) {
+        match parse_response(&raw, &request.method, false) {
             Ok(resp) if (100..200).contains(&resp.status) => {}
             Ok(resp) => break (raw, resp),
             Err(_) => {

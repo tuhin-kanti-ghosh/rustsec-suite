@@ -1235,7 +1235,7 @@ async fn forward_connected<CR, CW, UR, UW>(
                 return;
             }
         };
-        match parse_response(&raw, &parsed.method) {
+        match parse_response(&raw, &parsed.method, parsed.websocket_upgrade) {
             Ok(resp) if (100..200).contains(&resp.status) => {}
             Ok(resp) => break (raw, resp),
             Err(_) => {

@@ -48,6 +48,7 @@ pub(crate) struct ParsedRequest {
     pub raw_target: String,
     pub framing: BodyFraming,
     pub is_connect: bool,
+    pub websocket_upgrade: bool,
     pub expect_continue: bool,
     pub upgrade: bool,
 }
@@ -352,6 +353,13 @@ pub(crate) fn parse_request(raw: &[u8]) -> Result<ParsedRequest, HttpError> {
         || headers
             .iter()
             .any(|h| h.name.eq_ignore_ascii_case("upgrade"));
+    let websocket_upgrade = tokens.contains("upgrade")
+        && header_values(&headers, "upgrade").iter().any(|value| {
+            String::from_utf8_lossy(value)
+                .to_ascii_lowercase()
+                .contains("websocket")
+        })
+        && !header_values(&headers, "sec-websocket-key").is_empty();
     let expect_continue = header_values(&headers, "expect").iter().any(|value| {
         String::from_utf8_lossy(value)
             .trim()
@@ -369,6 +377,7 @@ pub(crate) fn parse_request(raw: &[u8]) -> Result<ParsedRequest, HttpError> {
         raw_target,
         framing,
         is_connect,
+        websocket_upgrade,
         expect_continue,
         upgrade,
     })
@@ -377,6 +386,7 @@ pub(crate) fn parse_request(raw: &[u8]) -> Result<ParsedRequest, HttpError> {
 pub(crate) fn parse_response(
     raw: &[u8],
     request_method: &str,
+    allow_upgrade: bool,
 ) -> Result<ParsedResponse, HttpError> {
     if raw.len() > MAX_HEAD_BYTES {
         return Err(HttpError::TooLarge(raw.to_vec()));
@@ -397,7 +407,7 @@ pub(crate) fn parse_response(
     let status_code = parsed
         .code
         .ok_or_else(|| HttpError::Message("missing status code".into()))?;
-    if status_code == 101 {
+    if status_code == 101 && !allow_upgrade {
         return Err(HttpError::UpgradeResponse);
     }
     let headers = convert_headers(parsed.headers);
@@ -486,6 +496,61 @@ pub(crate) fn serialize_response_head(
         write_header_line(&mut out, &header.name, &header.value);
     }
     out.extend_from_slice(b"Connection: close\r\n\r\n");
+    out
+}
+
+fn websocket_skip_set(headers: &[HeaderField]) -> HashSet<String> {
+    let mut skip = hop_by_hop(headers);
+    skip.remove("upgrade");
+    skip.remove("connection");
+    skip
+}
+
+/// Serializes a WebSocket upgrade request head, preserving the handshake
+/// headers (`Upgrade`, `Connection`, `Sec-WebSocket-*`) and adding nothing.
+pub(crate) fn serialize_websocket_request_head(
+    method: &str,
+    origin_form: &str,
+    headers: &[HeaderField],
+) -> Vec<u8> {
+    let skip = websocket_skip_set(headers);
+    let mut out = format!("{method} {origin_form} HTTP/1.1\r\n").into_bytes();
+    for header in headers {
+        if skip.contains(&header.name.to_ascii_lowercase()) {
+            continue;
+        }
+        write_header_line(&mut out, &header.name, &header.value);
+    }
+    out.extend_from_slice(b"\r\n");
+    out
+}
+
+/// Serializes a 101 WebSocket handshake response, preserving `Upgrade`,
+/// `Connection`, and `Sec-WebSocket-Accept`.
+pub(crate) fn serialize_websocket_response_head(
+    status: u16,
+    version: HttpVersion,
+    headers: &[HeaderField],
+) -> Vec<u8> {
+    let skip = websocket_skip_set(headers);
+    let version_text = match version {
+        HttpVersion::Http10 => "HTTP/1.0",
+        HttpVersion::Http11 => "HTTP/1.1",
+    };
+    let reason = http::StatusCode::from_u16(status)
+        .ok()
+        .and_then(|code| code.canonical_reason());
+    let mut out = match reason {
+        Some(reason) => format!("{version_text} {status} {reason}\r\n").into_bytes(),
+        None => format!("{version_text} {status}\r\n").into_bytes(),
+    };
+    for header in headers {
+        if skip.contains(&header.name.to_ascii_lowercase()) {
+            continue;
+        }
+        write_header_line(&mut out, &header.name, &header.value);
+    }
+    out.extend_from_slice(b"\r\n");
     out
 }
 
@@ -646,21 +711,27 @@ mod tests {
 
     #[test]
     fn response_framing_rules() {
-        let head = parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n", "HEAD").unwrap();
+        let head = parse_response(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n",
+            "HEAD",
+            false,
+        )
+        .unwrap();
         assert_eq!(head.framing, BodyFraming::None);
         let head = parse_response(
             b"HTTP/1.1 204 No Content\r\nContent-Length: 5\r\n\r\n",
             "GET",
+            false,
         )
         .unwrap();
         assert_eq!(head.framing, BodyFraming::None);
-        let head = parse_response(b"HTTP/1.0 200 OK\r\n\r\n", "GET").unwrap();
+        let head = parse_response(b"HTTP/1.0 200 OK\r\n\r\n", "GET", false).unwrap();
         assert_eq!(head.framing, BodyFraming::CloseDelimited);
         assert!(matches!(
-            parse_response(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n", "GET"),
+            parse_response(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n", "GET", false),
             Err(HttpError::UpgradeResponse)
         ));
-        assert!(parse_response(b"HTTP/1.1 200 OK\r\nBroken-Header\r\n\r\n", "GET").is_err());
+        assert!(parse_response(b"HTTP/1.1 200 OK\r\nBroken-Header\r\n\r\n", "GET", false).is_err());
     }
 
     #[test]
@@ -689,5 +760,93 @@ mod tests {
         let text = String::from_utf8_lossy(&head);
         assert!(!text.contains("X-Hop"));
         assert!(!text.contains("secret"));
+    }
+
+    #[test]
+    fn websocket_upgrade_detection_matrix() {
+        let ws = parse_request(
+            b"GET /chat HTTP/1.1\r\nHost: example.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+        )
+        .unwrap();
+        assert!(ws.websocket_upgrade);
+        assert!(ws.upgrade);
+
+        let no_key = parse_request(
+            b"GET /chat HTTP/1.1\r\nHost: example.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+        )
+        .unwrap();
+        assert!(!no_key.websocket_upgrade);
+
+        let other = parse_request(
+            b"GET / HTTP/1.1\r\nHost: example.com\r\nUpgrade: h2c\r\nConnection: Upgrade\r\nSec-WebSocket-Key: x\r\n\r\n",
+        )
+        .unwrap();
+        assert!(!other.websocket_upgrade);
+        assert!(other.upgrade);
+    }
+
+    #[test]
+    fn response_101_requires_allow_flag() {
+        let raw = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n";
+        assert!(matches!(
+            parse_response(raw, "GET", false),
+            Err(HttpError::UpgradeResponse)
+        ));
+        let parsed = parse_response(raw, "GET", true).unwrap();
+        assert_eq!(parsed.status, 101);
+        assert_eq!(parsed.framing, BodyFraming::None);
+    }
+
+    #[test]
+    fn websocket_serializers_preserve_handshake_headers() {
+        let headers = vec![
+            HeaderField {
+                name: "Host".into(),
+                value: b"example.com".to_vec(),
+            },
+            HeaderField {
+                name: "Upgrade".into(),
+                value: b"websocket".to_vec(),
+            },
+            HeaderField {
+                name: "Connection".into(),
+                value: b"Upgrade".to_vec(),
+            },
+            HeaderField {
+                name: "Sec-WebSocket-Key".into(),
+                value: b"abc".to_vec(),
+            },
+            HeaderField {
+                name: "Sec-WebSocket-Version".into(),
+                value: b"13".to_vec(),
+            },
+        ];
+        let head = serialize_websocket_request_head("GET", "/chat", &headers);
+        let text = String::from_utf8_lossy(&head);
+        assert!(text.starts_with("GET /chat HTTP/1.1\r\n"), "{text}");
+        assert!(text.contains("Upgrade: websocket"), "{text}");
+        assert!(text.contains("Sec-WebSocket-Key: abc"), "{text}");
+        assert!(!text.contains("Connection: close"), "{text}");
+        assert!(head.ends_with(b"\r\n\r\n"));
+
+        let resp_headers = vec![
+            HeaderField {
+                name: "Upgrade".into(),
+                value: b"websocket".to_vec(),
+            },
+            HeaderField {
+                name: "Connection".into(),
+                value: b"Upgrade".to_vec(),
+            },
+            HeaderField {
+                name: "Sec-WebSocket-Accept".into(),
+                value: b"xyz".to_vec(),
+            },
+        ];
+        let head = serialize_websocket_response_head(101, HttpVersion::Http11, &resp_headers);
+        let text = String::from_utf8_lossy(&head);
+        assert!(text.starts_with("HTTP/1.1 101"), "{text}");
+        assert!(text.contains("Sec-WebSocket-Accept: xyz"), "{text}");
+        assert!(!text.contains("Connection: close"), "{text}");
     }
 }
