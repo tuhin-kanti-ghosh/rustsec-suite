@@ -548,8 +548,7 @@ async fn handle_network(core: &SuiteCore, request: OpRequest) -> OpOutcome {
                 "active scan engine is not available yet".into(),
             )),
         },
-        OpRequest::ScanStatus => OpOutcome::ScanStatus { status: None },
-        OpRequest::CancelScan => OpOutcome::ScanStatus { status: None },
+        OpRequest::ScanStatus | OpRequest::CancelScan => OpOutcome::ScanStatus { status: None },
         OpRequest::ListFindings {
             project_id,
             severity,
