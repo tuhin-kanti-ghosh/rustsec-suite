@@ -72,7 +72,8 @@ async fn spawn_ws_origin() -> u16 {
                         offset += 2;
                     }
                     let mask_len = if masked { 4 } else { 0 };
-                    let total_needed = offset + mask_len + len as usize;
+                    let total_needed =
+                        offset + mask_len + usize::try_from(len).unwrap_or(usize::MAX);
                     while pending.len() < total_needed {
                         match timeout(Duration::from_secs(5), stream.read(&mut buf)).await {
                             Ok(Ok(0) | Err(_)) | Err(_) => return,
@@ -99,7 +100,7 @@ async fn spawn_ws_origin() -> u16 {
                     // Echo unmasked with same first byte (fin/opcode), short len form.
                     let mut frame = vec![b0];
                     if payload.len() < 126 {
-                        frame.push(payload.len() as u8);
+                        frame.push(u8::try_from(payload.len()).unwrap_or(0));
                     } else {
                         frame.push(126u8);
                         frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
