@@ -391,6 +391,18 @@ fn meta(ui: &mut egui::Ui, key: &str, value: &str) {
     ui.end_row();
 }
 
+fn opcode_label(opcode: u8) -> String {
+    match opcode {
+        0 => "continuation".into(),
+        1 => "text".into(),
+        2 => "binary".into(),
+        8 => "close".into(),
+        9 => "ping".into(),
+        10 => "pong".into(),
+        other => format!("opcode {other}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,17 +427,5 @@ mod tests {
         let preview = hex_preview(&[0xde, 0xad, 0xbe, 0xef], 4);
         assert!(preview.contains("de ad be ef"));
         assert!(hex_preview(&vec![0u8; 1024], 16).lines().count() <= 1);
-    }
-}
-
-fn opcode_label(opcode: u8) -> String {
-    match opcode {
-        0 => "continuation".into(),
-        1 => "text".into(),
-        2 => "binary".into(),
-        8 => "close".into(),
-        9 => "ping".into(),
-        10 => "pong".into(),
-        other => format!("opcode {other}"),
     }
 }
