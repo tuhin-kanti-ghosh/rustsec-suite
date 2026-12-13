@@ -921,8 +921,6 @@ async fn forward_websocket<CR, CW, UR, UW>(
     UR: tokio::io::AsyncRead + Unpin,
     UW: tokio::io::AsyncWrite + Unpin,
 {
-    use tokio::io::AsyncReadExt as _;
-
     let exchange_id = rustsec_common::RequestId::generate();
     let captured_request = CapturedRequest {
         raw_head: raw_head.clone(),
@@ -1049,7 +1047,7 @@ async fn forward_websocket<CR, CW, UR, UW>(
         };
         match parse_response(&raw, &parsed.method, true) {
             Ok(resp) if resp.status == 101 => break (raw, resp),
-            Ok(resp) if (100..200).contains(&resp.status) => continue,
+            Ok(resp) if (100..200).contains(&resp.status) => {}
             Ok(resp) => break (raw, resp),
             Err(_) => {
                 let partial = CapturedResponse {
@@ -1307,20 +1305,14 @@ where
         while remaining > 0 {
             let want = usize::try_from(remaining.min(16 * 1024)).unwrap_or(16 * 1024);
             let mut chunk = vec![0u8; want];
-            match reader.read_exact(&mut chunk).await {
-                Ok(_) => {
-                    if writer.write_all(&chunk).await.is_err() {
-                        failed = true;
-                        break;
-                    }
-                    total += want as u64;
-                    remaining -= want as u64;
-                }
-                Err(_) => {
-                    failed = true;
-                    break;
-                }
+            if reader.read_exact(&mut chunk).await.is_err()
+                || writer.write_all(&chunk).await.is_err()
+            {
+                failed = true;
+                break;
             }
+            total += want as u64;
+            remaining -= want as u64;
         }
         if failed {
             break;
