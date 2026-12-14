@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=RustSec Suite
+GenericName=Web Application Security Testing Suite
+Comment=Intercept, inspect and test authorized web targets locally
+Exec=rustsec-suite
+TryExec=rustsec-suite
+Icon=rustsec-suite
+Terminal=false
+Categories=Development;Security;
+Keywords=security;proxy;http;pentest;scanner;
+StartupNotify=true
+StartupWMClass=rustsec-suite
