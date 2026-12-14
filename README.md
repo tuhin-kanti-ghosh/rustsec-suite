@@ -171,7 +171,8 @@ cargo run -p rustsec-app -- --headless-check
 
 `--headless-check` verifies configuration, storage, and core initialization without
 opening a window, prints the resolved config path and registered project count, then
-exits 0. CI also runs `cargo-deny` and `cargo-audit`.
+exits 0. CI also runs `cargo-deny`, which checks RustSec advisories, licenses,
+banned crates, and sources.
 
 ## Security
 

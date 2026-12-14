@@ -12,6 +12,9 @@ versioning.
   RustSec advisories that affect the 24.x line. Minimum Rust is now 1.97.
 - Workspace path dependencies now carry explicit versions, and `cargo-deny`
   allows the Boost, SIL Open Font, and Ubuntu font licenses.
+- CI now relies on `cargo-deny` for advisories instead of running a second,
+  duplicate `cargo-audit` job. This also stops unmaintained-dependency notices
+  from failing every push.
 
 ### Fixed
 
