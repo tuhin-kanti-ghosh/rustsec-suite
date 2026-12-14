@@ -41,6 +41,7 @@ fn run() -> anyhow::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("RustSec Suite")
+            .with_app_id("rustsec-suite")
             .with_icon(icon)
             .with_inner_size([1200.0, 780.0])
             .with_min_inner_size([960.0, 620.0]),
