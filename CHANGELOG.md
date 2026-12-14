@@ -13,6 +13,8 @@ versioning.
   transform Repeater request headers via a JSON stdin/stdout contract.
   Import validates wasm magic and size (16 MiB), copies the file into the
   project, and enables immediately; failures abort the send visibly.
+- Linux release tarball (`scripts/package-release.sh`) with a user-level
+  installer, icon, and desktop entry.
 
 ## [0.8.0] - 2026-12-14
 

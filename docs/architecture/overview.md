@@ -78,8 +78,7 @@ rustsec-suite/
 │   └── app/              binary, logging, composition root, headless check
 ├── docs/
 │   ├── architecture/
-│   ├── development/
-│   └── superpowers/plans/
+│   └── development/
 └── .github/workflows/
 ```
 
