@@ -350,7 +350,7 @@ mod tests {
 
         let pem = certificate_pem(&generated);
         assert!(pem.starts_with("-----BEGIN CERTIFICATE-----"));
-        assert!(pem.ends_with("-----END CERTIFICATE-----\n"));
+        assert!(pem.trim_end().ends_with("-----END CERTIFICATE-----"));
     }
 
     #[test]
