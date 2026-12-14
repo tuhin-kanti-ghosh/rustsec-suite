@@ -155,7 +155,7 @@ fn site_map_groups_and_passive_scan_dedupes() {
     let list = wait_for(&ops, |o| matches!(o, OpOutcome::Findings { .. }));
     let finding_id = match list {
         OpOutcome::Findings { rows, .. } => {
-            assert!(!rows.is_empty());
+            assert!(!rows.is_empty(), "expected at least one finding");
             assert!(rows.iter().all(|r| r.severity == Severity::Medium));
             rows[0].id
         }

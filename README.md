@@ -73,7 +73,7 @@ Make sure `~/.local/bin` is on your `PATH` if you want to start it from a termin
 
 ### From source
 
-Stable Rust 1.95 or newer (edition 2024). On Debian/Ubuntu:
+Stable Rust 1.97 or newer (edition 2024). On Debian/Ubuntu:
 
 ```bash
 sudo apt-get install -y libgl1-mesa-dev libxkbcommon-dev libwayland-dev libx11-dev \

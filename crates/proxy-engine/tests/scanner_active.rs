@@ -176,7 +176,10 @@ async fn non_reflecting_origin_yields_no_active_findings() {
         ScannerHandle::start(spec, project_id, db.clone(), ScanRunId::generate(), &events).unwrap();
     wait_finished(&handle).await;
     let store = ProjectStore::open(&db).await.unwrap();
-    assert!(store.list_findings(None, None).await.unwrap().is_empty());
+    assert!(
+        store.list_findings(None, None).await.unwrap().is_empty(),
+        "cancelled scan should not store findings"
+    );
 }
 
 #[tokio::test]

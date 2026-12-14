@@ -1586,8 +1586,8 @@ mod tests {
         });
         assert_eq!(app.screen, Screen::Launcher);
         assert!(matches!(app.proxy_state, ProxyState::Stopped));
-        assert!(app.history.rows.is_empty());
-        assert!(app.scope.rules.is_empty());
+        assert!(app.history.rows.is_empty(), "history should be cleared");
+        assert!(app.scope.rules.is_empty(), "scope should be cleared");
     }
 
     #[test]
@@ -1766,7 +1766,7 @@ mod tests {
             project_id: project.id,
             note_id: note.id,
         });
-        assert!(app.exchange_notes.is_empty());
+        assert!(app.exchange_notes.is_empty(), "note should be removed");
     }
 
     #[test]
@@ -1825,6 +1825,6 @@ mod tests {
             project_id: project.id,
             plugin_id: info.id,
         });
-        assert!(app.plugins.is_empty());
+        assert!(app.plugins.is_empty(), "plugin should be removed");
     }
 }

@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic
 versioning.
 
+## [0.9.1] - 2026-12-14
+
+### Changed
+
+- Upgraded Wasmtime and wasmtime-wasi from 24.0.13 to 51.0.1, clearing the
+  RustSec advisories that affect the 24.x line. Minimum Rust is now 1.97.
+- Workspace path dependencies now carry explicit versions, and `cargo-deny`
+  allows the Boost, SIL Open Font, and Ubuntu font licenses.
+
+### Fixed
+
+- Clippy 1.100 `assert_is_empty` warnings in tests (asserts now carry
+  failure messages).
+
 ## [0.9.0] - 2026-12-14
 
 ### Added

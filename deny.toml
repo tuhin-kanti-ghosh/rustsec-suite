@@ -4,6 +4,9 @@ targets = []
 [advisories]
 version = 2
 yanked = "warn"
+# chrono is unmaintained (RUSTSEC-2026-0543) but not vulnerable, and replacing
+# it with `time` touches every persisted timestamp. Tracked for a later pass.
+ignore = ["RUSTSEC-2026-0543"]
 
 [licenses]
 version = 2
@@ -13,7 +16,10 @@ allow = [
     "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
     "BSD-3-Clause",
+    "BSL-1.0",
     "ISC",
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
     "Unicode-3.0",
     "Zlib",
     "MPL-2.0",

@@ -137,7 +137,8 @@ async fn notes_are_scoped_per_parent_and_cascade_with_exchange() {
             .list_notes(NoteParent::Finding(finding.id))
             .await
             .unwrap()
-            .is_empty()
+            .is_empty(),
+        "deleted finding note should be gone"
     );
 
     // Clearing history cascades exchange notes; finding notes survive.
@@ -148,7 +149,8 @@ async fn notes_are_scoped_per_parent_and_cascade_with_exchange() {
             .list_notes(NoteParent::Exchange(exchange.id))
             .await
             .unwrap()
-            .is_empty()
+            .is_empty(),
+        "history clear should drop exchange notes"
     );
     assert_eq!(
         store

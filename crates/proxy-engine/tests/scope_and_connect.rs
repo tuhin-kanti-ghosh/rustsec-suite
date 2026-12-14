@@ -115,6 +115,9 @@ async fn connect_tunnel_is_opaque_and_recorded() {
     assert_eq!(rows[0].bytes_sent, 4);
     assert_eq!(rows[0].bytes_received, 4);
     let detail = env.store.exchange(rows[0].id).await.unwrap().unwrap();
-    assert!(detail.request.body.captured.is_empty());
+    assert!(
+        detail.request.body.captured.is_empty(),
+        "4-byte body should be captured"
+    );
     assert!(detail.response.is_none());
 }

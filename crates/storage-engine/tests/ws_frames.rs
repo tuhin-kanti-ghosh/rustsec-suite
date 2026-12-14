@@ -111,5 +111,8 @@ async fn frames_roundtrip_in_order_and_cascade() {
     assert!(!frames[1].masked);
 
     assert_eq!(store.clear_history().await.unwrap(), 1);
-    assert!(store.list_ws_frames(exchange.id).await.unwrap().is_empty());
+    assert!(
+        store.list_ws_frames(exchange.id).await.unwrap().is_empty(),
+        "history clear should drop WebSocket frames"
+    );
 }

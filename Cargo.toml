@@ -14,21 +14,21 @@ members = [
 ]
 
 [workspace.package]
-version = "0.9.0"
+version = "0.9.1"
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.97"
 license = "MIT"
 
 [workspace.dependencies]
-rustsec-common = { path = "crates/common" }
-rustsec-event-system = { path = "crates/event-system" }
-rustsec-configuration = { path = "crates/configuration" }
-rustsec-storage = { path = "crates/storage-engine" }
-rustsec-core = { path = "crates/core" }
-rustsec-proxy = { path = "crates/proxy-engine" }
-rustsec-plugins = { path = "crates/plugin-engine" }
-rustsec-tls = { path = "crates/tls-engine" }
-rustsec-ui = { path = "crates/app-ui" }
+rustsec-common = { path = "crates/common", version = "0.9.1" }
+rustsec-event-system = { path = "crates/event-system", version = "0.9.1" }
+rustsec-configuration = { path = "crates/configuration", version = "0.9.1" }
+rustsec-storage = { path = "crates/storage-engine", version = "0.9.1" }
+rustsec-core = { path = "crates/core", version = "0.9.1" }
+rustsec-proxy = { path = "crates/proxy-engine", version = "0.9.1" }
+rustsec-plugins = { path = "crates/plugin-engine", version = "0.9.1" }
+rustsec-tls = { path = "crates/tls-engine", version = "0.9.1" }
+rustsec-ui = { path = "crates/app-ui", version = "0.9.1" }
 
 anyhow = "1.0.105"
 chrono = { version = "0.4.46", features = ["serde"] }
@@ -59,8 +59,8 @@ tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
 uuid = { version = "1.29.3", features = ["v4"] }
 serde_json = "1"
-wasmtime = "24"
-wasmtime-wasi = "24"
+wasmtime = "51"
+wasmtime-wasi = "51"
 
 # Dev
 tempfile = "3.27.0"

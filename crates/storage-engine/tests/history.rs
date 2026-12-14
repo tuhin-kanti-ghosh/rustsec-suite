@@ -162,7 +162,8 @@ async fn clearing_history_cascades_bodies() {
             .list_exchanges(&HistoryFilter::default(), 10, 0)
             .await
             .unwrap()
-            .is_empty()
+            .is_empty(),
+        "cleared history should return no exchanges"
     );
     assert_eq!(count_body_rows(&path).await, 0);
 }

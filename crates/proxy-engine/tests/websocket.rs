@@ -238,6 +238,7 @@ async fn non_101_reply_is_a_normal_exchange_without_frames() {
             .list_ws_frames(rows[0].id)
             .await
             .unwrap()
-            .is_empty()
+            .is_empty(),
+        "rejected upgrade should not store WebSocket frames"
     );
 }

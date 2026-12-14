@@ -59,6 +59,9 @@ async fn plugins_roundtrip_enable_and_delete() {
 
     let deleted = store.delete_plugin(plugin.id).await.unwrap().unwrap();
     assert_eq!(deleted.id, plugin.id);
-    assert!(store.list_plugins().await.unwrap().is_empty());
+    assert!(
+        store.list_plugins().await.unwrap().is_empty(),
+        "deleted plugin should be gone"
+    );
     assert!(store.delete_plugin(plugin.id).await.unwrap().is_none());
 }

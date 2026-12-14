@@ -123,7 +123,10 @@ async fn scope_rules_persist_and_reject_duplicates() {
         Err(StorageError::Duplicate { .. })
     ));
     assert!(store.delete_scope_rule(rule.id).await.unwrap());
-    assert!(store.list_scope_rules().await.unwrap().is_empty());
+    assert!(
+        store.list_scope_rules().await.unwrap().is_empty(),
+        "deleted scope rule should be gone"
+    );
 }
 
 #[tokio::test]

@@ -304,6 +304,9 @@ mod tests {
     fn exchange_without_response_is_skipped() {
         let mut ex = exchange("https", vec![]);
         ex.response = None;
-        assert!(analyze_exchange(&ex).is_empty());
+        assert!(
+            analyze_exchange(&ex).is_empty(),
+            "response-less exchange should produce no findings"
+        );
     }
 }
