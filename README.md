@@ -25,6 +25,10 @@ RustSec Suite sits between your browser or CLI tool and the target:
   you reveal them.
 - **Repeater.** Edit and resend any captured request, or start blank. Sends are
   scope-checked and recorded like proxied traffic.
+- **Intercept.** Pause requests or responses in the proxy, edit method, path,
+  status, headers, and body, then forward or drop. Match-and-replace rules rewrite
+  headers or bodies automatically. The destination authority stays fixed while a
+  message is paused, and framing headers are recomputed after every edit.
 - **Intruder.** Sniper mode: one `{{payload}}` marker, up to 5,000 payloads, 10
   concurrent sends, per-payload results.
 - **Scanner and site map.** Passive header/cookie checks and limited active probes
@@ -45,11 +49,12 @@ closing the window shuts it down cleanly.
 ## What it does not do
 
 HTTP/2 or QUIC interception (ALPN is `http/1.1` only), upstream mutual TLS,
-certificate-pinning bypass, live-traffic breakpoints, redirect following in the
-Repeater, Intruder modes other than Sniper, client keep-alive (one exchange per
-connection), and body file-spooling (captured bodies are capped in the database).
-Clients that pin certificates or require mTLS cannot be intercepted; those
-connections fail with a recorded error.
+certificate-pinning bypass, redirect following in the Repeater, Intruder modes
+other than Sniper, client keep-alive (one exchange per connection), and body
+file-spooling (captured bodies are capped in the database). Interception does not
+pause chunked bodies or bodies above the configured limit; those are forwarded
+unchanged. WebSocket frames bypass interception. Clients that pin certificates or
+require mTLS cannot be intercepted; those connections fail with a recorded error.
 
 ## Install
 
@@ -114,6 +119,23 @@ interception, then use the proxy normally:
 ```bash
 curl --cacert <data>/ca/rustsec-ca.crt -x http://127.0.0.1:8080 https://example.com/
 ```
+
+### Intercepting live traffic
+
+Open **Intercept** from the project screen. Enable **Pause requests** or
+**Pause responses**, then click **Apply settings**. The next matching message
+stays open in the proxy until you edit it and press **Forward**, or press
+**Drop** to close the exchange without forwarding.
+
+Only one message per connection is held, and at most 16 messages are buffered
+at once. Bodies are paused only when they are fixed-length and at or below the
+configured body limit; chunked bodies and oversized bodies pass through. The
+host, scheme, and port are not editable while paused, so an edit cannot move a
+request outside the project scope. Framing headers such as `Content-Length`
+and `Transfer-Encoding` are recalculated after every edit.
+
+**Match and replace** rules rewrite header values or bodies without pausing.
+Rules apply in order, and a rule never touches framing headers.
 
 ## Where data lives
 

@@ -6,8 +6,9 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use rustsec_common::{
-    BodyRef, CapturedExchange, CapturedRequest, CapturedResponse, ExchangeTiming, ScopeBlock,
-    ScopePolicy, ScopeStatus, TrafficSource,
+    BodyRef, CapturedExchange, CapturedRequest, CapturedResponse, ExchangeTiming, HeaderField,
+    InterceptAction, InterceptConfig, InterceptDirection, InterceptPart, InterceptStage,
+    PendingIntercept, ScopeBlock, ScopePolicy, ScopeStatus, TrafficSource,
 };
 use tokio::{
     io::{AsyncWriteExt, BufReader},
@@ -16,11 +17,15 @@ use tokio::{
 };
 
 use crate::{
-    body::{BodyCapture, relay_body},
+    body::{BodyCapture, read_fixed_body, relay_body},
     http::{
         BodyFraming, HttpError, MAX_HEAD_BYTES, ParsedRequest, extract_partial_request,
         parse_request, parse_response, read_head, serialize_request_head, serialize_response_head,
         serialize_websocket_request_head, serialize_websocket_response_head,
+    },
+    intercept::{
+        InterceptControl, apply_body_rules, apply_header_rules, normalize_request_edit,
+        normalize_response_edit,
     },
     server::{ProxyCounters, ProxySettings, QueuedExchange},
 };
@@ -34,6 +39,7 @@ pub(crate) struct Shared {
     pub(crate) capture_sem: Arc<Semaphore>,
     pub(crate) store: rustsec_storage::ProjectStore,
     pub(crate) events: rustsec_event_system::EventBus,
+    pub(crate) intercept: Arc<InterceptControl>,
     pub(crate) project_id: rustsec_common::ProjectId,
 }
 
@@ -77,6 +83,43 @@ fn generated_response(status: u16, detail: &str) -> Vec<u8> {
         body.len()
     )
     .into_bytes()
+}
+
+fn fixed_body_len(framing: &BodyFraming, limit: u64) -> Option<u64> {
+    match framing {
+        BodyFraming::None => Some(0),
+        BodyFraming::ContentLength(len) if *len <= limit => Some(*len),
+        _ => None,
+    }
+}
+
+fn set_content_length(mut headers: Vec<HeaderField>, body_len: usize) -> Vec<HeaderField> {
+    headers.retain(|header| {
+        !header.name.eq_ignore_ascii_case("content-length")
+            && !header.name.eq_ignore_ascii_case("transfer-encoding")
+    });
+    if body_len > 0 {
+        headers.push(HeaderField {
+            name: "Content-Length".into(),
+            value: body_len.to_string().into_bytes(),
+        });
+    }
+    headers
+}
+
+fn body_rules_enabled(config: &InterceptConfig, direction: InterceptDirection) -> bool {
+    config
+        .enabled_rules(direction)
+        .any(|rule| rule.part == InterceptPart::Body)
+}
+
+fn warn(shared: &Shared, message: &str) {
+    shared
+        .events
+        .emit(rustsec_event_system::AppEvent::ProxyWarning {
+            project_id: shared.project_id,
+            message: message.to_owned(),
+        });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1506,17 +1549,22 @@ async fn forward_connected<CR, CW, UR, UW>(
         return;
     }
 
+    let exchange_id = rustsec_common::RequestId::generate();
+    let config = shared.intercept.settings();
     let request_timeout = shared.settings.request_timeout;
     let mut req_capture = BodyCapture::new(shared.settings.capture_limit);
     let mut resp_capture = BodyCapture::new(shared.settings.capture_limit);
     let mut bytes_sent = 0u64;
     let mut bytes_received = 0u64;
+
+    let mut request_headers = parsed.headers.clone();
+    apply_header_rules(&mut request_headers, InterceptDirection::Request, &config);
     let mut captured_request = CapturedRequest {
         raw_head: raw_head.clone(),
         method: parsed.method.clone(),
         target: parsed.origin_form.clone(),
         version: parsed.version,
-        headers: parsed.headers.clone(),
+        headers: request_headers.clone(),
         body: empty_body(),
     };
 
@@ -1524,7 +1572,7 @@ async fn forward_connected<CR, CW, UR, UW>(
         ($response:expr, $error:expr, $ttfb:expr) => {{
             captured_request.body = req_capture.finish();
             let exchange = build_exchange(
-                rustsec_common::RequestId::generate(),
+                exchange_id,
                 started_at,
                 started,
                 ScopeStatus::InScope,
@@ -1566,63 +1614,214 @@ async fn forward_connected<CR, CW, UR, UW>(
         }
     };
 
-    let request_head = serialize_request_head(
-        &parsed.method,
-        &parsed.origin_form,
-        parsed.version,
-        &parsed.headers,
-    );
-    if up_w.write_all(&request_head).await.is_err() {
-        shared.counters.error_inc();
-        let exchange = finish!(
-            None,
-            Some("connect failed: upstream closed".to_owned()),
-            None
+    let request_length = fixed_body_len(&parsed.framing, config.max_body_bytes);
+    let request_intercept = config.requests && request_length.is_some();
+    let request_body_rules = body_rules_enabled(&config, InterceptDirection::Request);
+    let buffer_request = request_length.is_some() && (request_intercept || request_body_rules);
+    if config.requests && request_length.is_none() {
+        warn(
+            shared,
+            "request not paused: its body is chunked or larger than the interception limit",
         );
-        enqueue(shared, exchange, Some(permit)).await;
-        let _ = client_w
-            .write_all(&generated_response(502, "connect failed: upstream closed"))
-            .await;
-        return;
+    }
+    if request_body_rules && request_length.is_none() {
+        warn(
+            shared,
+            "request body rewrite skipped: its body is chunked or larger than the interception limit",
+        );
     }
 
-    // Relay the request body.
-    let outcome = {
-        let relay_req = relay_body(
-            &mut client_r,
-            &mut up_w,
-            &parsed.framing,
-            &mut req_capture,
-            Some(request_timeout),
-        );
-        tokio::pin!(relay_req);
-        tokio::select! {
+    if buffer_request {
+        let length = request_length.unwrap_or(0);
+        let read = read_fixed_body(&mut client_r, length, Some(request_timeout));
+        tokio::pin!(read);
+        let mut body = tokio::select! {
             biased;
-            () = wait_cancel(cancel) => RelayOutcome::Cancelled,
-            result = &mut relay_req => RelayOutcome::Done(result),
-        }
-    };
-    match outcome {
-        RelayOutcome::Cancelled => {
-            let exchange = finish!(None, Some(STOPPED_ERROR.to_owned()), None);
-            enqueue(shared, exchange, Some(permit)).await;
-            return;
-        }
-        RelayOutcome::Done(Ok(n)) => bytes_sent = n,
-        RelayOutcome::Done(Err(error)) => {
-            shared.counters.error_inc();
-            let timed_out = error.kind() == std::io::ErrorKind::TimedOut;
-            let exchange = finish!(None, Some(format!("request relay failed: {error}")), None);
-            enqueue(shared, exchange, Some(permit)).await;
-            if timed_out {
-                let _ = client_w
-                    .write_all(&generated_response(504, "request timed out"))
-                    .await;
+            () = wait_cancel(cancel) => {
+                let exchange = finish!(None, Some(STOPPED_ERROR.to_owned()), None);
+                enqueue(shared, exchange, Some(permit)).await;
+                return;
             }
+            result = &mut read => match result {
+                Ok(body) => body,
+                Err(error) => {
+                    shared.counters.error_inc();
+                    let timed_out = error.kind() == std::io::ErrorKind::TimedOut;
+                    let exchange = finish!(None, Some(format!("request relay failed: {error}")), None);
+                    enqueue(shared, exchange, Some(permit)).await;
+                    if timed_out {
+                        let _ = client_w
+                            .write_all(&generated_response(504, "request timed out"))
+                            .await;
+                    }
+                    return;
+                }
+            },
+        };
+
+        if request_body_rules
+            && apply_body_rules(&mut body, InterceptDirection::Request, &config).is_err()
+        {
+            warn(
+                shared,
+                "request body rewrite skipped: the rewritten body exceeds the interception limit",
+            );
+        }
+
+        if request_intercept {
+            let pending = PendingIntercept {
+                id: exchange_id,
+                stage: InterceptStage::Request,
+                scheme: scheme.to_owned(),
+                host: parsed.host.clone(),
+                port: parsed.port,
+                method: parsed.method.clone(),
+                target: parsed.origin_form.clone(),
+                status: None,
+                headers: request_headers.clone(),
+                body: body.clone(),
+            };
+            match shared.intercept.ask(pending, cancel.clone()).await {
+                Some(InterceptAction::Forward(edit)) => {
+                    match normalize_request_edit(&edit, config.max_body_bytes) {
+                        Ok((method, target, headers, edited_body)) => {
+                            captured_request.method = method;
+                            captured_request.target = target;
+                            request_headers = headers;
+                            body = edited_body;
+                        }
+                        Err(error) => {
+                            shared.counters.error_inc();
+                            let exchange = finish!(
+                                None,
+                                Some(format!("invalid interception edit: {error}")),
+                                None
+                            );
+                            enqueue(shared, exchange, Some(permit)).await;
+                            let _ = client_w
+                                .write_all(&generated_response(502, "invalid interception edit"))
+                                .await;
+                            return;
+                        }
+                    }
+                }
+                Some(InterceptAction::Drop) => {
+                    shared.counters.blocked_inc();
+                    req_capture.push(&body);
+                    let exchange = finish!(None, Some("dropped by operator".into()), None);
+                    enqueue(shared, exchange, Some(permit)).await;
+                    let _ = client_w
+                        .write_all(&generated_response(403, "request dropped by operator"))
+                        .await;
+                    return;
+                }
+                None => {
+                    let exchange = finish!(None, Some(STOPPED_ERROR.to_owned()), None);
+                    enqueue(shared, exchange, Some(permit)).await;
+                    return;
+                }
+            }
+        }
+
+        request_headers = set_content_length(request_headers, body.len());
+        captured_request.headers = request_headers.clone();
+        let head = serialize_request_head(
+            &captured_request.method,
+            &captured_request.target,
+            parsed.version,
+            &request_headers,
+        );
+        captured_request.raw_head = head.clone();
+        if up_w.write_all(&head).await.is_err() {
+            shared.counters.error_inc();
+            let exchange = finish!(
+                None,
+                Some("connect failed: upstream closed".to_owned()),
+                None
+            );
+            enqueue(shared, exchange, Some(permit)).await;
+            let _ = client_w
+                .write_all(&generated_response(502, "connect failed: upstream closed"))
+                .await;
             return;
         }
+        if up_w.write_all(&body).await.is_err() {
+            shared.counters.error_inc();
+            let exchange = finish!(
+                None,
+                Some("connect failed: upstream closed".to_owned()),
+                None
+            );
+            enqueue(shared, exchange, Some(permit)).await;
+            let _ = client_w
+                .write_all(&generated_response(502, "connect failed: upstream closed"))
+                .await;
+            return;
+        }
+        let _ = up_w.flush().await;
+        req_capture.push(&body);
+        bytes_sent = u64::try_from(body.len()).unwrap_or(u64::MAX);
+        shared.counters.add_bytes_up(bytes_sent);
+    } else {
+        let request_head = serialize_request_head(
+            &parsed.method,
+            &parsed.origin_form,
+            parsed.version,
+            &request_headers,
+        );
+        captured_request.headers = request_headers;
+        if up_w.write_all(&request_head).await.is_err() {
+            shared.counters.error_inc();
+            let exchange = finish!(
+                None,
+                Some("connect failed: upstream closed".to_owned()),
+                None
+            );
+            enqueue(shared, exchange, Some(permit)).await;
+            let _ = client_w
+                .write_all(&generated_response(502, "connect failed: upstream closed"))
+                .await;
+            return;
+        }
+
+        // Relay the request body.
+        let outcome = {
+            let relay_req = relay_body(
+                &mut client_r,
+                &mut up_w,
+                &parsed.framing,
+                &mut req_capture,
+                Some(request_timeout),
+            );
+            tokio::pin!(relay_req);
+            tokio::select! {
+                biased;
+                () = wait_cancel(cancel) => RelayOutcome::Cancelled,
+                result = &mut relay_req => RelayOutcome::Done(result),
+            }
+        };
+        match outcome {
+            RelayOutcome::Cancelled => {
+                let exchange = finish!(None, Some(STOPPED_ERROR.to_owned()), None);
+                enqueue(shared, exchange, Some(permit)).await;
+                return;
+            }
+            RelayOutcome::Done(Ok(n)) => bytes_sent = n,
+            RelayOutcome::Done(Err(error)) => {
+                shared.counters.error_inc();
+                let timed_out = error.kind() == std::io::ErrorKind::TimedOut;
+                let exchange = finish!(None, Some(format!("request relay failed: {error}")), None);
+                enqueue(shared, exchange, Some(permit)).await;
+                if timed_out {
+                    let _ = client_w
+                        .write_all(&generated_response(504, "request timed out"))
+                        .await;
+                }
+                return;
+            }
+        }
+        shared.counters.add_bytes_up(bytes_sent);
     }
-    shared.counters.add_bytes_up(bytes_sent);
 
     // Read the response head, skipping interim 1xx.
     let ttfb_start = Instant::now();
@@ -1684,6 +1883,7 @@ async fn forward_connected<CR, CW, UR, UW>(
             }
         };
         match parse_response(&raw, &parsed.method, parsed.websocket_upgrade) {
+            Ok(resp) if resp.status == 101 => break (raw, resp),
             Ok(resp) if (100..200).contains(&resp.status) => {}
             Ok(resp) => break (raw, resp),
             Err(_) => {
@@ -1710,18 +1910,199 @@ async fn forward_connected<CR, CW, UR, UW>(
     };
     let ttfb = ttfb_start.elapsed();
 
-    let response_head = serialize_response_head(
-        parsed_resp.status,
-        parsed_resp.version,
-        &parsed_resp.headers,
-    );
+    let mut response_headers = parsed_resp.headers.clone();
+    apply_header_rules(&mut response_headers, InterceptDirection::Response, &config);
+    let response_length = fixed_body_len(&parsed_resp.framing, config.max_body_bytes);
+    let response_intercept = config.responses && response_length.is_some();
+    let response_body_rules = body_rules_enabled(&config, InterceptDirection::Response);
+    let buffer_response = response_length.is_some() && (response_intercept || response_body_rules);
+    if config.responses
+        && response_length.is_none()
+        && matches!(
+            parsed_resp.framing,
+            BodyFraming::Chunked | BodyFraming::ContentLength(_)
+        )
+    {
+        warn(
+            shared,
+            "response not paused: its body is chunked or larger than the interception limit",
+        );
+    }
+    if response_body_rules
+        && response_length.is_none()
+        && matches!(
+            parsed_resp.framing,
+            BodyFraming::Chunked | BodyFraming::ContentLength(_)
+        )
+    {
+        warn(
+            shared,
+            "response body rewrite skipped: its body is chunked or larger than the interception limit",
+        );
+    }
+
+    if buffer_response {
+        let length = response_length.unwrap_or(0);
+        let read = read_fixed_body(&mut up_r, length, Some(request_timeout));
+        tokio::pin!(read);
+        let mut body = tokio::select! {
+            biased;
+            () = wait_cancel(cancel) => {
+                let exchange = finish!(None, Some(STOPPED_ERROR.to_owned()), None);
+                enqueue(shared, exchange, Some(permit)).await;
+                return;
+            }
+            result = &mut read => match result {
+                Ok(body) => body,
+                Err(error) => {
+                    shared.counters.error_inc();
+                    let exchange = finish!(
+                        None,
+                        Some(format!("response relay failed: {error}")),
+                        Some(ttfb)
+                    );
+                    enqueue(shared, exchange, Some(permit)).await;
+                    let _ = client_w
+                        .write_all(&generated_response(502, "response relay failed"))
+                        .await;
+                    return;
+                }
+            },
+        };
+
+        if response_body_rules
+            && apply_body_rules(&mut body, InterceptDirection::Response, &config).is_err()
+        {
+            warn(
+                shared,
+                "response body rewrite skipped: the rewritten body exceeds the interception limit",
+            );
+        }
+
+        let mut status = parsed_resp.status;
+        if response_intercept {
+            let pending = PendingIntercept {
+                id: exchange_id,
+                stage: InterceptStage::Response,
+                scheme: scheme.to_owned(),
+                host: parsed.host.clone(),
+                port: parsed.port,
+                method: parsed.method.clone(),
+                target: parsed.origin_form.clone(),
+                status: Some(status),
+                headers: response_headers.clone(),
+                body: body.clone(),
+            };
+            match shared.intercept.ask(pending, cancel.clone()).await {
+                Some(InterceptAction::Forward(edit)) => {
+                    match normalize_response_edit(&edit, &parsed.method, config.max_body_bytes) {
+                        Ok((edited_status, headers, edited_body)) => {
+                            status = edited_status;
+                            response_headers = headers;
+                            body = edited_body;
+                        }
+                        Err(error) => {
+                            shared.counters.error_inc();
+                            let exchange = finish!(
+                                None,
+                                Some(format!("invalid interception edit: {error}")),
+                                Some(ttfb)
+                            );
+                            enqueue(shared, exchange, Some(permit)).await;
+                            let _ = client_w
+                                .write_all(&generated_response(502, "invalid interception edit"))
+                                .await;
+                            return;
+                        }
+                    }
+                }
+                Some(InterceptAction::Drop) => {
+                    resp_capture.push(&body);
+                    let captured = CapturedResponse {
+                        raw_head: resp_raw,
+                        status: Some(status),
+                        version: Some(parsed_resp.version),
+                        headers: response_headers,
+                        body: resp_capture.finish(),
+                    };
+                    let exchange = finish!(
+                        Some(captured),
+                        Some("response dropped by operator".into()),
+                        Some(ttfb)
+                    );
+                    enqueue(shared, exchange, Some(permit)).await;
+                    return;
+                }
+                None => {
+                    let exchange = finish!(None, Some(STOPPED_ERROR.to_owned()), Some(ttfb));
+                    enqueue(shared, exchange, Some(permit)).await;
+                    return;
+                }
+            }
+        }
+
+        response_headers = set_content_length(response_headers, body.len());
+        let head = serialize_response_head(status, parsed_resp.version, &response_headers);
+        if client_w.write_all(&head).await.is_err() {
+            shared.counters.error_inc();
+            let captured = CapturedResponse {
+                raw_head: head,
+                status: Some(status),
+                version: Some(parsed_resp.version),
+                headers: response_headers,
+                body: empty_body(),
+            };
+            let exchange = finish!(
+                Some(captured),
+                Some("client disconnected".to_owned()),
+                Some(ttfb)
+            );
+            enqueue(shared, exchange, Some(permit)).await;
+            return;
+        }
+        if client_w.write_all(&body).await.is_err() {
+            shared.counters.error_inc();
+            resp_capture.push(&body);
+            let captured = CapturedResponse {
+                raw_head: head,
+                status: Some(status),
+                version: Some(parsed_resp.version),
+                headers: response_headers,
+                body: resp_capture.finish(),
+            };
+            let exchange = finish!(
+                Some(captured),
+                Some("client disconnected".to_owned()),
+                Some(ttfb)
+            );
+            enqueue(shared, exchange, Some(permit)).await;
+            return;
+        }
+        let _ = client_w.flush().await;
+        resp_capture.push(&body);
+        bytes_received = u64::try_from(body.len()).unwrap_or(u64::MAX);
+        shared.counters.add_bytes_down(bytes_received);
+        let captured_response = CapturedResponse {
+            raw_head: head,
+            status: Some(status),
+            version: Some(parsed_resp.version),
+            headers: response_headers,
+            body: resp_capture.finish(),
+        };
+        let exchange = finish!(Some(captured_response), None, Some(ttfb));
+        enqueue(shared, exchange, Some(permit)).await;
+        return;
+    }
+
+    let response_head =
+        serialize_response_head(parsed_resp.status, parsed_resp.version, &response_headers);
     if client_w.write_all(&response_head).await.is_err() {
         shared.counters.error_inc();
         let captured = CapturedResponse {
             raw_head: resp_raw,
             status: Some(parsed_resp.status),
             version: Some(parsed_resp.version),
-            headers: parsed_resp.headers.clone(),
+            headers: response_headers,
             body: empty_body(),
         };
         let exchange = finish!(
@@ -1759,16 +2140,15 @@ async fn forward_connected<CR, CW, UR, UW>(
     }
     shared.counters.add_bytes_down(bytes_received);
     let captured_response = CapturedResponse {
-        raw_head: resp_raw,
+        raw_head: response_head,
         status: Some(parsed_resp.status),
         version: Some(parsed_resp.version),
-        headers: parsed_resp.headers,
+        headers: response_headers,
         body: resp_capture.finish(),
     };
     let exchange = finish!(Some(captured_response), relay_error, Some(ttfb));
     enqueue(shared, exchange, Some(permit)).await;
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

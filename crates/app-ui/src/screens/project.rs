@@ -215,6 +215,9 @@ impl SuiteApp {
                     if ui.button("Intruder").clicked() {
                         self.screen = crate::app::Screen::Intruder;
                     }
+                    if ui.button("Intercept").clicked() {
+                        self.open_intercept();
+                    }
                     if ui.button("Scope").clicked() {
                         self.open_scope();
                     }

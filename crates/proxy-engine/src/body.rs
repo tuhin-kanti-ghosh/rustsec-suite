@@ -80,6 +80,34 @@ where
     }
 }
 
+/// Reads a fixed-length body into memory for inspection. The caller has
+/// already bounded `total`, so this cannot grow without limit.
+pub(crate) async fn read_fixed_body<R>(
+    reader: &mut R,
+    total: u64,
+    idle: Option<std::time::Duration>,
+) -> io::Result<Vec<u8>>
+where
+    R: AsyncRead + Unpin,
+{
+    let mut out = Vec::with_capacity(usize::try_from(total).unwrap_or(0));
+    let mut remaining = total;
+    let mut buf = vec![0u8; CHUNK_BUF];
+    while remaining > 0 {
+        let want = usize::try_from(remaining.min(CHUNK_BUF as u64)).unwrap_or(CHUNK_BUF);
+        let read = with_idle(idle, reader.read(&mut buf[..want])).await?;
+        if read == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "body ended early",
+            ));
+        }
+        out.extend_from_slice(&buf[..read]);
+        remaining -= read as u64;
+    }
+    Ok(out)
+}
+
 async fn relay_exact<R, W>(
     reader: &mut R,
     writer: &mut W,
@@ -316,5 +344,18 @@ mod tests {
         )
         .await;
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn fixed_body_read_returns_every_byte() {
+        let mut input: &[u8] = b"hello";
+        let body = read_fixed_body(&mut input, 5, None).await.unwrap();
+        assert_eq!(body, b"hello");
+    }
+
+    #[tokio::test]
+    async fn fixed_body_read_rejects_a_short_body() {
+        let mut input: &[u8] = b"hi";
+        assert!(read_fixed_body(&mut input, 5, None).await.is_err());
     }
 }

@@ -8,7 +8,9 @@ use std::{
     time::Duration,
 };
 
-use rustsec_common::{CapturedExchange, ProjectId, ProxyMetrics, ProxyState, ScopePolicy};
+use rustsec_common::{
+    CapturedExchange, InterceptConfig, ProjectId, ProxyMetrics, ProxyState, ScopePolicy,
+};
 use rustsec_event_system::{AppEvent, EventBus};
 use rustsec_storage::{ProjectStore, StorageError};
 use rustsec_tls::InterceptionAuthority;
@@ -18,7 +20,7 @@ use tokio::{
     task::JoinSet,
 };
 
-use crate::{ProxyError, forward};
+use crate::{ProxyError, forward, intercept::InterceptControl};
 
 #[derive(Debug, Clone)]
 pub struct ProxySettings {
@@ -29,6 +31,7 @@ pub struct ProxySettings {
     pub capture_limit: u64,
     pub capture_slots: usize,
     pub writer_queue: usize,
+    pub intercept: InterceptConfig,
 }
 
 #[derive(Debug, Default)]
@@ -105,6 +108,7 @@ pub struct ProxyHandle {
     bound_addr: Arc<Mutex<Option<SocketAddr>>>,
     fallback_addr: SocketAddr,
     counters: Arc<ProxyCounters>,
+    intercept: Arc<InterceptControl>,
     stop_tx: Mutex<Option<oneshot::Sender<()>>>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
@@ -130,6 +134,9 @@ impl ProxyHandle {
         let state = Arc::new(Mutex::new(ProxyState::Stopped));
         let bound_addr: Arc<Mutex<Option<SocketAddr>>> = Arc::new(Mutex::new(None));
         let counters = Arc::new(ProxyCounters::default());
+        let intercept =
+            InterceptControl::new(settings.intercept.clone(), events.clone(), project_id);
+        let thread_intercept = Arc::clone(&intercept);
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
 
@@ -162,6 +169,7 @@ impl ProxyHandle {
                     thread_counters,
                     run_state,
                     run_events,
+                    thread_intercept,
                     ready_tx,
                     stop_rx,
                 ));
@@ -185,6 +193,7 @@ impl ProxyHandle {
             bound_addr: Arc::clone(&bound_addr),
             fallback_addr,
             counters: Arc::clone(&counters),
+            intercept,
             stop_tx: Mutex::new(Some(stop_tx)),
             thread: Mutex::new(Some(thread)),
         };
@@ -237,6 +246,12 @@ impl ProxyHandle {
     #[must_use]
     pub fn counters(&self) -> Arc<ProxyCounters> {
         Arc::clone(&self.counters)
+    }
+
+    /// Shared queue used by the core to list and resolve paused messages.
+    #[must_use]
+    pub fn intercept(&self) -> Arc<InterceptControl> {
+        Arc::clone(&self.intercept)
     }
 
     pub fn stop(self) {
@@ -306,6 +321,7 @@ async fn run(
     counters: Arc<ProxyCounters>,
     state: Arc<Mutex<ProxyState>>,
     run_events: EventBus,
+    intercept: Arc<InterceptControl>,
     ready_tx: std::sync::mpsc::SyncSender<Result<SocketAddr, ProxyError>>,
     mut stop_rx: oneshot::Receiver<()>,
 ) -> Result<(), ProxyError> {
@@ -391,6 +407,7 @@ async fn run(
                     tls: Arc::clone(&tls),
                     store: store.clone(),
                     events: events.clone(),
+                    intercept: Arc::clone(&intercept),
                     project_id,
                 };
                 let task_counters = Arc::clone(&counters);

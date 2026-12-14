@@ -7,6 +7,7 @@ mod client;
 mod error;
 mod forward;
 mod http;
+mod intercept;
 mod intruder;
 mod scan_engine;
 mod scanner;
@@ -14,6 +15,7 @@ mod server;
 
 pub use client::{DirectSettings, send_direct};
 pub use error::ProxyError;
+pub use intercept::InterceptControl;
 pub use intruder::{
     IntruderHandle, IntruderRunStatus, IntruderSpec, MARKER, MAX_PAYLOADS, template_has_marker,
 };

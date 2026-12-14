@@ -7,7 +7,8 @@ use std::{
 
 use chrono::Utc;
 use rustsec_common::{
-    ExchangeSummary, HistoryFilter, ProjectId, ScopeKind, ScopePolicy, ScopeRule, ScopeSpec,
+    ExchangeSummary, HistoryFilter, InterceptConfig, ProjectId, ScopeKind, ScopePolicy, ScopeRule,
+    ScopeSpec,
 };
 use rustsec_event_system::EventBus;
 use rustsec_proxy::{ProxyHandle, ProxySettings};
@@ -53,6 +54,7 @@ pub fn settings(listen: &str) -> ProxySettings {
         capture_limit: 1024 * 1024,
         capture_slots: 16,
         writer_queue: 64,
+        intercept: InterceptConfig::default(),
     }
 }
 
@@ -73,6 +75,13 @@ impl TestEnv {
             handle.stop();
         }
     }
+
+    pub fn intercept(&self) -> std::sync::Arc<rustsec_proxy::InterceptControl> {
+        self.handle
+            .as_ref()
+            .expect("proxy handle is available")
+            .intercept()
+    }
 }
 
 pub async fn started_proxy() -> TestEnv {
@@ -80,19 +89,24 @@ pub async fn started_proxy() -> TestEnv {
 }
 
 pub async fn started_proxy_with_policy(policy: Arc<RwLock<ScopePolicy>>) -> TestEnv {
-    started_with(policy, None).await
+    started_with(policy, None, InterceptConfig::default()).await
 }
 
 pub async fn started_proxy_with_interception(
     policy: Arc<RwLock<ScopePolicy>>,
     authority: Arc<InterceptionAuthority>,
 ) -> TestEnv {
-    started_with(policy, Some(authority)).await
+    started_with(policy, Some(authority), InterceptConfig::default()).await
+}
+
+pub async fn started_with_intercept(policy_pattern: &str, intercept: InterceptConfig) -> TestEnv {
+    started_with(policy_include(policy_pattern), None, intercept).await
 }
 
 async fn started_with(
     policy: Arc<RwLock<ScopePolicy>>,
     authority: Option<Arc<InterceptionAuthority>>,
+    intercept: InterceptConfig,
 ) -> TestEnv {
     let dir = private_tempdir();
     let db = dir.path().join("project.db");
@@ -113,8 +127,10 @@ async fn started_with(
         .await;
 
     let events = EventBus::new(256);
+    let mut proxy_settings = settings("127.0.0.1:0");
+    proxy_settings.intercept = intercept;
     let handle = ProxyHandle::start(
-        settings("127.0.0.1:0"),
+        proxy_settings,
         project_id,
         db.clone(),
         Arc::clone(&policy),

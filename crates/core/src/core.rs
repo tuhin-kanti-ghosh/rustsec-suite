@@ -8,11 +8,11 @@ use std::{
 use chrono::Utc;
 use rustsec_common::{
     BodyRef, CaInfo, CapturedExchange, DirectRequest, ExchangeDetail, ExchangeSummary, Finding,
-    FindingId, FindingStatus, HistoryFilter, NewProject, Note, NoteId, NoteParent, PluginHook,
-    PluginId, PluginInfo, ProjectId, ProjectSummary, ProxyMetrics, ProxyState, RequestId, ScanMode,
-    ScanRun, ScanRunId, ScanRunStatus, ScopeKind, ScopePolicy, ScopeRule, ScopeSpec, Severity,
-    SiteMapNode, create_private_dir, ensure_private_dir, normalize_description,
-    normalize_project_name, slugify,
+    FindingId, FindingStatus, HistoryFilter, InterceptAction, NewProject, Note, NoteId, NoteParent,
+    PendingIntercept, PluginHook, PluginId, PluginInfo, ProjectId, ProjectSummary, ProxyMetrics,
+    ProxyState, RequestId, ScanMode, ScanRun, ScanRunId, ScanRunStatus, ScopeKind, ScopePolicy,
+    ScopeRule, ScopeSpec, Severity, SiteMapNode, create_private_dir, ensure_private_dir,
+    normalize_description, normalize_project_name, slugify,
 };
 use rustsec_configuration::{AppConfig, AppPaths};
 use rustsec_event_system::{AppEvent, EventBus};
@@ -97,7 +97,17 @@ impl SuiteCore {
     pub fn save_config(&self, config: AppConfig) -> Result<(), CoreError> {
         config.validate()?;
         rustsec_configuration::save(&self.paths.config_file(), &config)?;
+        let intercept = config.proxy.intercept.clone();
         *self.config.write().unwrap_or_else(PoisonError::into_inner) = config;
+        // Apply interception settings to the running proxy without a restart.
+        if let Some(running) = self
+            .proxy
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            running.handle.intercept().set_config(intercept);
+        }
         self.events.emit(AppEvent::ConfigurationSaved);
         Ok(())
     }
@@ -383,6 +393,7 @@ impl SuiteCore {
             capture_limit: config.storage.max_body_bytes,
             capture_slots: 16,
             writer_queue: 64,
+            intercept: config.proxy.intercept.clone(),
         };
         let handle_tls_slot = Arc::clone(&tls_slot);
         let handle = ProxyHandle::start(
@@ -1059,6 +1070,37 @@ impl SuiteCore {
             || (ProxyState::Stopped, ProxyMetrics::default()),
             |running| (running.handle.state(), running.handle.counters().snapshot()),
         )
+    }
+
+    #[must_use]
+    pub fn list_intercepts(&self, project_id: ProjectId) -> Vec<PendingIntercept> {
+        let guard = self.proxy.read().unwrap_or_else(PoisonError::into_inner);
+        guard
+            .as_ref()
+            .filter(|running| running.project_id == project_id)
+            .map_or_else(Vec::new, |running| running.handle.intercept().list())
+    }
+
+    pub fn resolve_intercept(
+        &self,
+        project_id: ProjectId,
+        request_id: RequestId,
+        action: InterceptAction,
+    ) -> Result<bool, CoreError> {
+        let guard = self.proxy.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(running) = guard
+            .as_ref()
+            .filter(|running| running.project_id == project_id)
+        else {
+            return Err(CoreError::Proxy(rustsec_proxy::ProxyError::Runtime(
+                "the proxy is not running for this project".into(),
+            )));
+        };
+        running
+            .handle
+            .intercept()
+            .resolve(request_id, action)
+            .map_err(|error| CoreError::Proxy(rustsec_proxy::ProxyError::Runtime(error)))
     }
 
     pub async fn list_scope(

@@ -8,10 +8,10 @@ use std::net::SocketAddr;
 
 use rustsec_common::{
     CaInfo, CapturedExchange, DirectRequest, ExchangeDetail, ExchangeSummary, Finding, FindingId,
-    FindingStatus, HistoryFilter, IntruderResultSummary, IntruderRunId, NewProject, Note, NoteId,
-    NoteParent, PluginHook, PluginId, PluginInfo, ProjectId, ProjectSummary, ProxyMetrics,
-    ProxyState, RequestId, ScanMode, ScanRunId, ScanRunStatus, ScopeKind, ScopeRule, ScopeRuleId,
-    Severity, SiteMapNode,
+    FindingStatus, HistoryFilter, InterceptAction, IntruderResultSummary, IntruderRunId,
+    NewProject, Note, NoteId, NoteParent, PendingIntercept, PluginHook, PluginId, PluginInfo,
+    ProjectId, ProjectSummary, ProxyMetrics, ProxyState, RequestId, ScanMode, ScanRunId,
+    ScanRunStatus, ScopeKind, ScopeRule, ScopeRuleId, Severity, SiteMapNode,
 };
 use rustsec_configuration::{AppConfig, AppPaths};
 use rustsec_event_system::EventBus;
@@ -45,6 +45,14 @@ pub enum OpRequest {
     },
     StopProxy,
     ProxyStatus,
+    ListIntercepts {
+        project_id: ProjectId,
+    },
+    ResolveIntercept {
+        project_id: ProjectId,
+        request_id: RequestId,
+        action: InterceptAction,
+    },
     ListScope {
         project_id: ProjectId,
     },
@@ -187,6 +195,15 @@ pub enum OpOutcome {
     ProxyStatus {
         state: ProxyState,
         counters: ProxyMetrics,
+    },
+    Intercepts {
+        project_id: ProjectId,
+        rows: Vec<PendingIntercept>,
+    },
+    InterceptResolved {
+        project_id: ProjectId,
+        request_id: RequestId,
+        delivered: bool,
     },
     Scope {
         project_id: ProjectId,
@@ -492,6 +509,22 @@ async fn handle_network(core: &SuiteCore, request: OpRequest) -> OpOutcome {
             let (state, counters) = core.proxy_status();
             OpOutcome::ProxyStatus { state, counters }
         }
+        OpRequest::ListIntercepts { project_id } => OpOutcome::Intercepts {
+            project_id,
+            rows: core.list_intercepts(project_id),
+        },
+        OpRequest::ResolveIntercept {
+            project_id,
+            request_id,
+            action,
+        } => match core.resolve_intercept(project_id, request_id, action) {
+            Ok(delivered) => OpOutcome::InterceptResolved {
+                project_id,
+                request_id,
+                delivered,
+            },
+            Err(error) => failed(&error),
+        },
         OpRequest::ListScope { project_id } => match core.list_scope(project_id).await {
             Ok((rules, allow_private_targets)) => OpOutcome::Scope {
                 project_id,

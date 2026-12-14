@@ -1,6 +1,7 @@
 mod exchange;
 mod findings;
 mod history;
+mod intercept;
 mod intruder;
 mod notes;
 mod project;

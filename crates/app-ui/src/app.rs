@@ -6,9 +6,9 @@ use eframe::App;
 use egui::{Align, Align2, Key, Layout, RichText};
 use rustsec_common::{
     CaInfo, CapturedExchange, ExchangeDetail, ExchangeSummary, Finding, FindingStatus,
-    HistoryFilter, IntruderResultSummary, IntruderRunId, Note, NoteParent, PluginInfo,
-    ProjectSummary, ProxyMetrics, ProxyState, RequestId, ScanRunId, ScopeKind, ScopeRule, Severity,
-    SiteMapNode, WsFrameSummary,
+    HistoryFilter, IntruderResultSummary, IntruderRunId, Note, NoteParent, PendingIntercept,
+    PluginInfo, ProjectSummary, ProxyMetrics, ProxyState, RequestId, ScanRunId, ScopeKind,
+    ScopeRule, Severity, SiteMapNode, WsFrameSummary,
 };
 use rustsec_configuration::{AppConfig, AppPaths, Theme};
 use rustsec_core::{CoreOps, OpOutcome, OpRequest, SubmitError};
@@ -26,6 +26,7 @@ pub(crate) enum Screen {
     Exchange,
     Repeater,
     Intruder,
+    Intercept,
     Target,
     Findings,
 }
@@ -71,6 +72,20 @@ pub(crate) enum Dialog {
     None,
     NewProject,
     Rename,
+}
+
+/// Pending messages plus the editor buffer for the selected one.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct InterceptState {
+    pub(crate) pending: Vec<PendingIntercept>,
+    pub(crate) editing: Option<PendingIntercept>,
+    pub(crate) method: String,
+    pub(crate) target: String,
+    pub(crate) status: String,
+    pub(crate) headers: String,
+    pub(crate) body: String,
+    pub(crate) body_editable: bool,
+    pub(crate) error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,6 +261,7 @@ pub struct SuiteApp {
     pub(crate) proxy_metrics: ProxyMetrics,
     pub(crate) history: HistoryState,
     pub(crate) scope: ScopeState,
+    pub(crate) intercept: InterceptState,
     pub(crate) selected_exchange: Option<Box<ExchangeDetail>>,
     pub(crate) reveal_secrets: bool,
     pub(crate) ca_info: Option<CaInfo>,
@@ -295,6 +311,7 @@ impl SuiteApp {
             proxy_metrics: ProxyMetrics::default(),
             history: HistoryState::default(),
             scope: ScopeState::default(),
+            intercept: InterceptState::default(),
             selected_exchange: None,
             reveal_secrets: false,
             ca_info: None,
@@ -388,6 +405,16 @@ impl SuiteApp {
         }
     }
 
+    pub(crate) fn open_intercept(&mut self) {
+        self.screen = Screen::Intercept;
+        self.intercept.error = None;
+        if let Some(project) = self.open_project.clone() {
+            self.submit(OpRequest::ListIntercepts {
+                project_id: project.id,
+            });
+        }
+    }
+
     pub(crate) fn open_exchange(&mut self, request_id: RequestId) {
         if let Some(project) = self.open_project.clone() {
             self.submit(OpRequest::GetExchange {
@@ -408,6 +435,7 @@ impl SuiteApp {
         self.proxy_metrics = ProxyMetrics::default();
         self.history = HistoryState::default();
         self.scope = ScopeState::default();
+        self.intercept = InterceptState::default();
         self.selected_exchange = None;
         self.reveal_secrets = false;
         self.proxy_warnings = 0;
@@ -557,6 +585,7 @@ impl SuiteApp {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn record_event(&mut self, event: AppEvent) {
         match event {
             AppEvent::ProjectCreated { project_id, name } => {
@@ -654,6 +683,31 @@ impl SuiteApp {
                     self.set_error(message);
                 }
             }
+            AppEvent::InterceptPending {
+                project_id,
+                request_id: _,
+                stage,
+            } => {
+                if self.is_active_project(project_id) {
+                    self.push_activity(
+                        Some(project_id),
+                        format!("{} paused for review", stage.label()),
+                    );
+                    self.submit(OpRequest::ListIntercepts { project_id });
+                    if self.screen != Screen::Intercept {
+                        self.set_success("Live interception is holding a message");
+                    }
+                }
+            }
+            AppEvent::InterceptResolved {
+                project_id,
+                request_id,
+            } => {
+                if self.is_active_project(project_id) {
+                    self.intercept.pending.retain(|row| row.id != request_id);
+                    self.refresh_intercept_editor();
+                }
+            }
         }
     }
 
@@ -747,6 +801,26 @@ impl SuiteApp {
             OpOutcome::ProxyStatus { state, counters } => {
                 self.proxy_state = state;
                 self.proxy_metrics = counters;
+            }
+            OpOutcome::Intercepts { project_id, rows } => {
+                if self.is_active_project(project_id) {
+                    self.sync_intercept_pending(rows);
+                }
+            }
+            OpOutcome::InterceptResolved {
+                project_id,
+                request_id,
+                delivered,
+            } => {
+                if self.is_active_project(project_id) {
+                    self.intercept.pending.retain(|row| row.id != request_id);
+                    self.refresh_intercept_editor();
+                    if delivered {
+                        self.set_success("Message released");
+                    } else {
+                        self.set_error("The connection was already closed; nothing was forwarded");
+                    }
+                }
             }
             OpOutcome::Scope {
                 project_id,
@@ -1307,6 +1381,7 @@ impl App for SuiteApp {
                 Screen::Exchange => self.exchange_screen(ui),
                 Screen::Repeater => self.repeater_screen(ui),
                 Screen::Intruder => self.intruder_screen(ui),
+                Screen::Intercept => self.intercept_screen(ui),
                 Screen::Target => self.target_screen(ui),
                 Screen::Findings => self.findings_screen(ui),
             });
@@ -1453,6 +1528,50 @@ mod tests {
         assert_eq!(app.activities.len(), 2);
         assert_eq!(app.activities[0].project_id, Some(project.id));
         assert_eq!(app.activities[1].project_id, None);
+    }
+
+    #[test]
+    fn pending_intercepts_fill_the_editor_and_clear_on_resolution() {
+        let (_dir, mut app) = app();
+        let project = project("demo");
+        app.handle_outcome(OpOutcome::Opened {
+            project: project.clone(),
+        });
+        let row = PendingIntercept {
+            id: RequestId::generate(),
+            stage: rustsec_common::InterceptStage::Request,
+            scheme: "http".to_owned(),
+            host: "example.com".to_owned(),
+            port: 80,
+            method: "POST".to_owned(),
+            target: "/submit".to_owned(),
+            status: None,
+            headers: vec![rustsec_common::HeaderField {
+                name: "X-Test".to_owned(),
+                value: b"1".to_vec(),
+            }],
+            body: b"hello".to_vec(),
+        };
+
+        app.handle_outcome(OpOutcome::Intercepts {
+            project_id: project.id,
+            rows: vec![row.clone()],
+        });
+        assert_eq!(
+            app.intercept.editing.as_ref().map(|row| row.id),
+            Some(row.id)
+        );
+        assert_eq!(app.intercept.method, "POST");
+        assert_eq!(app.intercept.target, "/submit");
+        assert_eq!(app.intercept.headers, "X-Test: 1");
+        assert_eq!(app.intercept.body, "hello");
+
+        app.record_event(AppEvent::InterceptResolved {
+            project_id: project.id,
+            request_id: row.id,
+        });
+        assert_eq!(app.intercept.pending.len(), 0);
+        assert!(app.intercept.editing.is_none());
     }
 
     fn rule(pattern: &str) -> ScopeRule {

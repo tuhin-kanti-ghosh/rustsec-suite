@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rustsec_common::write_private_file_atomic;
+use rustsec_common::{InterceptConfig, write_private_file_atomic};
 use serde::{Deserialize, Serialize};
 
 const MIN_BODY_LIMIT: u64 = 1024;
@@ -48,6 +48,10 @@ impl AppConfig {
                 "proxy.request_timeout_secs must be between 1 and 3600".into(),
             ));
         }
+        self.proxy
+            .intercept
+            .validate()
+            .map_err(ConfigError::Invalid)?;
         if !(1..=3650).contains(&self.storage.retention_days) {
             return Err(ConfigError::Invalid(
                 "storage.retention_days must be between 1 and 3650".into(),
@@ -75,6 +79,7 @@ pub struct ProxyConfig {
     pub max_connections: usize,
     pub connection_timeout_secs: u64,
     pub request_timeout_secs: u64,
+    pub intercept: InterceptConfig,
 }
 
 impl Default for ProxyConfig {
@@ -85,6 +90,7 @@ impl Default for ProxyConfig {
             max_connections: 512,
             connection_timeout_secs: 30,
             request_timeout_secs: 60,
+            intercept: InterceptConfig::default(),
         }
     }
 }

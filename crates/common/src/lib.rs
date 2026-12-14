@@ -3,6 +3,7 @@
 pub mod capture;
 pub mod fs;
 pub mod ids;
+pub mod intercept;
 pub mod project;
 pub mod proxy;
 pub mod scope;
@@ -18,6 +19,11 @@ pub use fs::{create_private_dir, ensure_private_dir, write_private_file_atomic};
 pub use ids::{
     FindingId, IdParseError, IntruderRunId, NoteId, PluginId, ProjectId, RequestId, ScanRunId,
     ScopeRuleId,
+};
+pub use intercept::{
+    InterceptAction, InterceptConfig, InterceptDirection, InterceptEdit, InterceptPart,
+    InterceptStage, MAX_INTERCEPT_BODY, MAX_INTERCEPT_RULES, MIN_INTERCEPT_BODY, MatchReplaceRule,
+    PendingIntercept,
 };
 pub use project::{
     MAX_DESCRIPTION_CHARS, MAX_NAME_CHARS, NameError, NewProject, ProjectSummary,

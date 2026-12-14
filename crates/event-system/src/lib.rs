@@ -4,7 +4,9 @@
 //! large payloads are persisted and referenced by id instead. Slow subscribers
 //! observe `Lagged` rather than applying backpressure to publishers.
 
-use rustsec_common::{ExchangeSummary, IntruderRunId, ProjectId, ProxyState, ScanRunId};
+use rustsec_common::{
+    ExchangeSummary, InterceptStage, IntruderRunId, ProjectId, ProxyState, RequestId, ScanRunId,
+};
 use tokio::sync::broadcast;
 
 pub const DEFAULT_CAPACITY: usize = 256;
@@ -89,6 +91,15 @@ pub enum AppEvent {
         project_id: ProjectId,
         run_id: ScanRunId,
         error: Option<String>,
+    },
+    InterceptPending {
+        project_id: ProjectId,
+        request_id: RequestId,
+        stage: InterceptStage,
+    },
+    InterceptResolved {
+        project_id: ProjectId,
+        request_id: RequestId,
     },
 }
 
