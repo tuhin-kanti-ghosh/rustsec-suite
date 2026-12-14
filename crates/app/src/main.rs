@@ -11,6 +11,8 @@ use rustsec_core::{CoreOps, OpOutcome};
 use rustsec_event_system::EventBus;
 use rustsec_ui::SuiteApp;
 
+const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+
 fn main() -> anyhow::Result<()> {
     if std::env::args()
         .skip(1)
@@ -35,9 +37,11 @@ fn run() -> anyhow::Result<()> {
         .context("start the core worker")?;
 
     let theme = config.ui.theme;
+    let icon = eframe::icon_data::from_png_bytes(ICON_PNG).context("decode app icon")?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("RustSec Suite")
+            .with_icon(icon)
             .with_inner_size([1200.0, 780.0])
             .with_min_inner_size([960.0, 620.0]),
         ..Default::default()
