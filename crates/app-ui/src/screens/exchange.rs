@@ -58,8 +58,9 @@ pub(crate) fn body_preview(bytes: &[u8]) -> String {
     }
 }
 
-fn mono_block(ui: &mut egui::Ui, text: &str, max_height: f32) {
+fn mono_block(ui: &mut egui::Ui, id: &str, text: &str, max_height: f32) {
     egui::ScrollArea::vertical()
+        .id_salt(id)
         .max_height(max_height)
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -139,13 +140,14 @@ impl SuiteApp {
                     ui.add_space(4.0);
                     mono_block(
                         ui,
+                        "exchange-request-head",
                         &headers_text(&exchange.request.headers, self.reveal_secrets),
                         160.0,
                     );
                     ui.add_space(8.0);
                     ui.label(RichText::new("Request body").strong());
                     body_notice(ui, &exchange.request.body, detail.request_preview_truncated);
-                    mono_block(ui, &body_preview(&exchange.request.body.captured), 200.0);
+                    mono_block(ui, "exchange-request-body", &body_preview(&exchange.request.body.captured), 200.0);
                     if ui.button("Copy request body").clicked() {
                         ui.ctx()
                             .copy_text(body_preview(&exchange.request.body.captured));
@@ -184,6 +186,7 @@ impl SuiteApp {
                             }
                             mono_block(
                                 ui,
+                                "exchange-response-raw",
                                 &String::from_utf8_lossy(&response.raw_head),
                                 160.0,
                             );
@@ -206,6 +209,7 @@ impl SuiteApp {
                             ui.add_space(4.0);
                             mono_block(
                                 ui,
+                                "exchange-response-head",
                                 &headers_text(&response.headers, self.reveal_secrets),
                                 160.0,
                             );
@@ -216,7 +220,7 @@ impl SuiteApp {
                                 &response.body,
                                 detail.response_preview_truncated,
                             );
-                            mono_block(ui, &body_preview(&response.body.captured), 200.0);
+                            mono_block(ui, "exchange-response-body", &body_preview(&response.body.captured), 200.0);
                             if ui.button("Copy response body").clicked() {
                                 ui.ctx().copy_text(body_preview(&response.body.captured));
                             }

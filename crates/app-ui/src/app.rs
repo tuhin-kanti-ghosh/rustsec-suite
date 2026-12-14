@@ -1327,6 +1327,13 @@ impl App for SuiteApp {
                 self.last_status_poll = Some(Instant::now());
                 self.submit(OpRequest::ProxyStatus);
                 ctx.request_repaint_after(Duration::from_secs(1));
+            } else if let Some(polled) = self.last_status_poll {
+                // Wake up when the next poll becomes due even if the user is
+                // idle (otherwise counters stall until the next input event).
+                let remaining = Duration::from_secs(1)
+                    .checked_sub(polled.elapsed())
+                    .unwrap_or_default();
+                ctx.request_repaint_after(remaining.max(Duration::from_millis(50)));
             }
         }
     }

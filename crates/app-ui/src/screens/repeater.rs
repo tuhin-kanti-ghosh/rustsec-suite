@@ -265,6 +265,7 @@ impl SuiteApp {
                         "Malformed origin response. Raw head preserved:",
                     );
                     egui::ScrollArea::vertical()
+                        .id_salt("repeater-result-raw")
                         .max_height(140.0)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
@@ -277,6 +278,7 @@ impl SuiteApp {
                 }
                 Some(response) => {
                     egui::ScrollArea::vertical()
+                        .id_salt("repeater-result-head")
                         .max_height(160.0)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
@@ -289,6 +291,7 @@ impl SuiteApp {
                     ui.add_space(6.0);
                     body_notice(ui, &response.body, false);
                     egui::ScrollArea::vertical()
+                        .id_salt("repeater-result-body")
                         .max_height(180.0)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {

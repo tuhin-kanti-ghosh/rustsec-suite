@@ -224,6 +224,7 @@ impl SuiteApp {
             );
             ui.add_space(6.0);
             egui::ScrollArea::vertical()
+                .id_salt("finding-evidence")
                 .max_height(120.0)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
