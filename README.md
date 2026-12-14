@@ -2,13 +2,13 @@
 
 A local, offline-first web application security workbench written in Rust.
 
-**Status: Phase 9.** Phases 1-2 (desktop shell, projects, scope-enforced HTTP/1.1
-forward proxy with captured history and opaque CONNECT tunnels) are joined by optional
-TLS interception: with a locally generated CA installed in your client and interception
-enabled, HTTPS traffic is decrypted and captured like plaintext. The scanner,
-intruder, and reporting are **not implemented**. No UI control pretends otherwise.
+**Status: Phase 9.** The desktop shell, project/scope management, scope-enforced
+HTTP/1.1 forward proxy with captured history and opaque CONNECT tunnels, optional
+TLS interception, Repeater, Intruder (Sniper), site map and scanner, notes and HTML
+reports, WebSocket session capture, and the WASM request-header plugin hook are
+implemented. No UI control pretends otherwise.
 
-## Features (Phases 1-2)
+## Features
 
 - Native desktop application (eframe/egui 0.38) with a dark instrument-panel theme and a
   light option.
@@ -64,10 +64,11 @@ intruder, and reporting are **not implemented**. No UI control pretends otherwis
 ## Deliberately not implemented
 
 HTTP/2 or QUIC interception (ALPN is `http/1.1` only), upstream mutual TLS,
-bypassing certificate pinning, breakpoints/interception of live traffic, redirect
-following in the Repeater, WebSocket forwarding, client keep-alive (one exchange
-per connection), scanner, intruder, plugins, and report generation. Clients that pin certificates or require mTLS cannot be intercepted and
-fail with a recorded error.
+bypassing certificate pinning, live-traffic breakpoints, redirect following in
+the Repeater, Intruder modes beyond Sniper, client keep-alive (one exchange per
+connection), and body file-spooling (captured bodies are capped in the database).
+Clients that pin certificates or require mTLS cannot be intercepted and fail with
+a recorded error.
 
 ## Using the proxy
 
@@ -143,15 +144,16 @@ need retention limits. Captured exchanges are purged on project open after
 | `crates/event-system` | `AppEvent`, bounded broadcast `EventBus`, UI subscription wrapper |
 | `crates/configuration` | `AppConfig`, `AppPaths`, TOML load/save/validation |
 | `crates/storage-engine` | SQLite pools, embedded migrations, registry, project, scope, and history stores |
-| `crates/proxy-engine` | scope-enforced HTTP/1.1 forward proxy, CONNECT tunnels, capture writer |
+| `crates/proxy-engine` | scope-enforced HTTP/1.1 forward proxy, CONNECT tunnels, WebSocket relay, capture writer |
 | `crates/tls-engine` | local CA generation/loading, leaf minting, rustls configs for interception |
-| `crates/core` | project lifecycle, `SuiteCore`, proxy control, `CoreOps` worker bridge |
-| `crates/app-ui` | egui theme, launcher, project overview, proxy card, history/detail/scope screens, settings |
+| `crates/plugin-engine` | Wasmtime sandbox for request-header transforms |
+| `crates/core` | project lifecycle, `SuiteCore`, proxy/intruder/scanner control, `CoreOps` worker bridge |
+| `crates/app-ui` | egui theme, launcher, project, history/detail, repeater/intruder/target/findings/notes/plugins, scope and settings screens |
 | `crates/app` | binary entry point, logging, composition root, headless check |
 
-Dependency direction is one-way: `app -> app-ui -> core -> {proxy -> tls, tls} ->
-common`, with `core` and `proxy` also consuming `storage`/`event-system` directly.
-The UI does not depend on SQLite or sockets.
+Dependency direction is one-way: `app -> app-ui -> core -> {proxy -> tls, tls,
+plugins} -> common`, with `core` and `proxy` also consuming `storage`/`event-system`
+directly. The UI does not depend on SQLite or sockets.
 
 ## Development gate
 
