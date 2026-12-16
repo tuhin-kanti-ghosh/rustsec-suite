@@ -1,3 +1,4 @@
+mod auth;
 mod exchange;
 mod findings;
 mod history;

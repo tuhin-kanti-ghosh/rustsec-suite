@@ -124,6 +124,7 @@ fn intruder_lifecycle_records_results() {
         project_id: project.id,
         template: bad,
         payloads: vec!["a".into()],
+        auth_profile_id: None,
     })
     .unwrap();
     let failed = wait_for(&ops, |o| matches!(o, OpOutcome::Failed { .. }));
@@ -133,6 +134,7 @@ fn intruder_lifecycle_records_results() {
         project_id: project.id,
         template: template(port),
         payloads: vec!["a".into(), "b".into(), "c".into()],
+        auth_profile_id: None,
     })
     .unwrap();
     let started = wait_for(&ops, |o| matches!(o, OpOutcome::IntruderStarted { .. }));
@@ -203,6 +205,7 @@ fn second_start_is_refused_and_cancel_stops_the_run() {
         project_id: project.id,
         template: template(port),
         payloads: vec!["a".into(); 5],
+        auth_profile_id: None,
     })
     .unwrap();
     wait_for(&ops, |o| matches!(o, OpOutcome::IntruderStarted { .. }));
@@ -211,6 +214,7 @@ fn second_start_is_refused_and_cancel_stops_the_run() {
         project_id: project.id,
         template: template(port),
         payloads: vec!["x".into()],
+        auth_profile_id: None,
     })
     .unwrap();
     let failed = wait_for(&ops, |o| matches!(o, OpOutcome::Failed { .. }));
@@ -235,6 +239,7 @@ fn intruder_requires_open_project() {
         project_id: project.id,
         template: template(9),
         payloads: vec!["a".into()],
+        auth_profile_id: None,
     })
     .unwrap();
     let failed = wait_for(&ops, |o| matches!(o, OpOutcome::Failed { .. }));

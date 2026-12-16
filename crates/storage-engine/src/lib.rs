@@ -1,5 +1,6 @@
 //! SQLite persistence for the global project registry and per-project data.
 
+mod auth_profiles;
 mod error;
 mod global;
 mod history;

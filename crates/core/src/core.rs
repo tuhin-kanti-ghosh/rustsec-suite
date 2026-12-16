@@ -7,12 +7,14 @@ use std::{
 
 use chrono::Utc;
 use rustsec_common::{
-    BodyRef, CaInfo, CapturedExchange, DirectRequest, ExchangeDetail, ExchangeSummary, Finding,
-    FindingId, FindingStatus, HistoryFilter, InterceptAction, NewProject, Note, NoteId, NoteParent,
-    PendingIntercept, PluginHook, PluginId, PluginInfo, ProjectId, ProjectSummary, ProxyMetrics,
-    ProxyState, RequestId, ScanMode, ScanRun, ScanRunId, ScanRunStatus, ScopeKind, ScopePolicy,
-    ScopeRule, ScopeSpec, Severity, SiteMapNode, create_private_dir, ensure_private_dir,
-    normalize_description, normalize_project_name, slugify,
+    AuthProfile, AuthProfileId, BodyRef, CaInfo, CapturedExchange, DirectRequest, ExchangeDetail,
+    ExchangeSummary, Finding, FindingId, FindingStatus, HeaderField, HistoryFilter,
+    InterceptAction, MAX_AUTH_PROFILES, NewProject, Note, NoteId, NoteParent, PendingIntercept,
+    PluginHook, PluginId, PluginInfo, ProjectId, ProjectSummary, ProxyMetrics, ProxyState,
+    RequestId, ScanMode, ScanRun, ScanRunId, ScanRunStatus, ScopeKind, ScopePolicy, ScopeRule,
+    ScopeSpec, Severity, SiteMapNode, apply_auth_headers, create_private_dir, ensure_private_dir,
+    normalize_auth_profile_name, normalize_description, normalize_project_name, slugify,
+    validate_auth_profile_headers,
 };
 use rustsec_configuration::{AppConfig, AppPaths};
 use rustsec_event_system::{AppEvent, EventBus};
@@ -418,6 +420,7 @@ impl SuiteCore {
         &self,
         project_id: ProjectId,
         request: &DirectRequest,
+        auth_profile_id: Option<AuthProfileId>,
     ) -> Result<CapturedExchange, CoreError> {
         let store = self.active_store(project_id)?;
         let rules = store.list_scope_rules().await?;
@@ -435,6 +438,10 @@ impl SuiteCore {
         };
         let mut request = request.clone();
         self.apply_header_plugins(project_id, &mut request).await?;
+        if let Some(profile_id) = auth_profile_id {
+            self.apply_auth_profile(project_id, &mut request, profile_id)
+                .await?;
+        }
         let exchange = rustsec_proxy::send_direct(&request, &policy, &settings)
             .await
             .map_err(CoreError::InvalidRequest)?;
@@ -451,6 +458,7 @@ impl SuiteCore {
         project_id: ProjectId,
         template: &DirectRequest,
         payloads: Vec<String>,
+        auth_profile_id: Option<AuthProfileId>,
     ) -> Result<(rustsec_common::IntruderRunId, u32), CoreError> {
         let summary = self.active_summary(project_id)?;
         {
@@ -477,11 +485,19 @@ impl SuiteCore {
             )));
         }
         let store = self.active_store(project_id)?;
+        let mut template = template.clone();
+        if let Some(profile_id) = auth_profile_id {
+            let profile = store
+                .auth_profile(profile_id)
+                .await?
+                .ok_or_else(|| CoreError::InvalidRequest("auth profile not found".into()))?;
+            apply_auth_headers(&mut template.headers, &profile.headers);
+        }
         let rules = store.list_scope_rules().await?;
         let allow_private_targets = store.metadata().await?.allow_private_targets;
         let config = self.config();
         let spec = IntruderSpec {
-            template: template.clone(),
+            template,
             payloads,
             policy: ScopePolicy {
                 rules,
@@ -949,6 +965,77 @@ impl SuiteCore {
             let _ = fs::remove_file(project_dir.join("plugins").join(&info.filename));
         }
         Ok(plugin_id)
+    }
+
+    pub async fn list_auth_profiles(
+        &self,
+        project_id: ProjectId,
+    ) -> Result<Vec<AuthProfile>, CoreError> {
+        let store = self.active_store(project_id)?;
+        Ok(store.list_auth_profiles().await?)
+    }
+
+    pub async fn add_auth_profile(
+        &self,
+        project_id: ProjectId,
+        name: &str,
+        headers: Vec<HeaderField>,
+    ) -> Result<AuthProfile, CoreError> {
+        let name = normalize_auth_profile_name(name)
+            .map_err(|error| CoreError::InvalidRequest(error.to_string()))?;
+        validate_auth_profile_headers(&headers)
+            .map_err(|error| CoreError::InvalidRequest(error.to_string()))?;
+        let store = self.active_store(project_id)?;
+        if store.list_auth_profiles().await?.len() >= MAX_AUTH_PROFILES {
+            return Err(CoreError::InvalidRequest(format!(
+                "auth profile limit reached (maximum {MAX_AUTH_PROFILES})"
+            )));
+        }
+        let created_at = chrono::DateTime::from_timestamp_millis(Utc::now().timestamp_millis())
+            .unwrap_or_else(Utc::now);
+        let profile = AuthProfile {
+            id: AuthProfileId::generate(),
+            name,
+            headers,
+            created_at,
+        };
+        store
+            .insert_auth_profile(&profile)
+            .await
+            .map_err(|error| match error {
+                rustsec_storage::StorageError::Duplicate { .. } => CoreError::InvalidRequest(
+                    "an auth profile with that name already exists".into(),
+                ),
+                other => other.into(),
+            })?;
+        Ok(profile)
+    }
+
+    pub async fn delete_auth_profile(
+        &self,
+        project_id: ProjectId,
+        profile_id: AuthProfileId,
+    ) -> Result<(), CoreError> {
+        let store = self.active_store(project_id)?;
+        if !store.delete_auth_profile(profile_id).await? {
+            return Err(CoreError::InvalidRequest("auth profile not found".into()));
+        }
+        Ok(())
+    }
+
+    async fn apply_auth_profile(
+        &self,
+        project_id: ProjectId,
+        request: &mut DirectRequest,
+        profile_id: AuthProfileId,
+    ) -> Result<(), CoreError> {
+        let store = self.active_store(project_id)?;
+        let profile = store
+            .auth_profile(profile_id)
+            .await?
+            .ok_or_else(|| CoreError::InvalidRequest("auth profile not found".into()))?;
+        apply_auth_headers(&mut request.headers, &profile.headers);
+        Ok(())
     }
 
     async fn apply_header_plugins(

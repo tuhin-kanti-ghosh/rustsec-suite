@@ -218,6 +218,9 @@ impl SuiteApp {
                     if ui.button("Intercept").clicked() {
                         self.open_intercept();
                     }
+                    if ui.button("Auth profiles").clicked() {
+                        self.open_auth();
+                    }
                     if ui.button("Scope").clicked() {
                         self.open_scope();
                     }

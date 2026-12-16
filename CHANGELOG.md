@@ -8,6 +8,12 @@ versioning.
 
 ### Added
 
+- Auth profiles: named reusable header sets stored per project (migration
+  `0009`) and selectable in Repeater and Intruder. Profile headers are applied
+  at send time after Repeater header plugins, replace same-named request headers
+  case-insensitively, and are validated on create (token header names, no
+  control characters or CR/LF, unique header names, size and count caps).
+  Values stay masked in the Auth profiles screen until revealed.
 - Interception hold timeout (`proxy.intercept.hold_timeout_secs`, default 120 s,
   range 5-3600): a paused message left untouched is forwarded unchanged, with an
   `InterceptExpired` event before `InterceptResolved`.

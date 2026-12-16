@@ -79,6 +79,7 @@ fn send_get(ops: &CoreOps, project_id: rustsec_common::ProjectId, port: u16) {
             headers: vec![],
             body: vec![],
         },
+        auth_profile_id: None,
     })
     .unwrap();
     wait_for(ops, |o| matches!(o, OpOutcome::RepeaterSent { .. }));

@@ -77,6 +77,7 @@ fn repeater_send_records_exchange_and_validates() {
     ops.submit(OpRequest::SendRepeater {
         project_id: project.id,
         request: direct_request(port),
+        auth_profile_id: None,
     })
     .unwrap();
     let sent = wait_for(&ops, |o| matches!(o, OpOutcome::RepeaterSent { .. }));
@@ -104,6 +105,7 @@ fn repeater_send_records_exchange_and_validates() {
     ops.submit(OpRequest::SendRepeater {
         project_id: project.id,
         request: bad,
+        auth_profile_id: None,
     })
     .unwrap();
     assert!(matches!(
@@ -133,6 +135,7 @@ fn repeater_send_requires_open_project() {
     ops.submit(OpRequest::SendRepeater {
         project_id: project.id,
         request: direct_request(9),
+        auth_profile_id: None,
     })
     .unwrap();
     let failed = wait_for(&ops, |o| matches!(o, OpOutcome::Failed { .. }));

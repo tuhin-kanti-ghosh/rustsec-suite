@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 use eframe::App;
 use egui::{Align, Align2, Key, Layout, RichText};
 use rustsec_common::{
-    CaInfo, CapturedExchange, ExchangeDetail, ExchangeSummary, Finding, FindingStatus,
-    HistoryFilter, IntruderResultSummary, IntruderRunId, Note, NoteParent, PendingIntercept,
-    PluginInfo, ProjectSummary, ProxyMetrics, ProxyState, RequestId, ScanRunId, ScopeKind,
-    ScopeRule, Severity, SiteMapNode, WsFrameSummary,
+    AuthProfile, AuthProfileId, CaInfo, CapturedExchange, ExchangeDetail, ExchangeSummary, Finding,
+    FindingStatus, HistoryFilter, IntruderResultSummary, IntruderRunId, Note, NoteParent,
+    PendingIntercept, PluginInfo, ProjectSummary, ProxyMetrics, ProxyState, RequestId, ScanRunId,
+    ScopeKind, ScopeRule, Severity, SiteMapNode, WsFrameSummary,
 };
 use rustsec_configuration::{AppConfig, AppPaths, Theme};
 use rustsec_core::{CoreOps, OpOutcome, OpRequest, SubmitError};
@@ -23,6 +23,7 @@ pub(crate) enum Screen {
     Settings,
     History,
     Scope,
+    Auth,
     Exchange,
     Repeater,
     Intruder,
@@ -65,6 +66,14 @@ impl Default for ScopeState {
             error: None,
         }
     }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct AuthState {
+    pub(crate) profiles: Vec<AuthProfile>,
+    pub(crate) name_input: String,
+    pub(crate) headers_input: String,
+    pub(crate) error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,6 +153,7 @@ pub(crate) struct RepeaterState {
     pub(crate) captured_body: Option<Vec<u8>>,
     pub(crate) source_body_truncated: bool,
     pub(crate) source_exchange_id: Option<rustsec_common::RequestId>,
+    pub(crate) auth_profile_id: Option<AuthProfileId>,
     pub(crate) result: Option<Box<CapturedExchange>>,
 }
 
@@ -160,6 +170,7 @@ impl Default for RepeaterState {
             captured_body: None,
             source_body_truncated: false,
             source_exchange_id: None,
+            auth_profile_id: None,
             result: None,
         }
     }
@@ -175,6 +186,7 @@ pub(crate) struct IntruderState {
     pub(crate) headers_text: String,
     pub(crate) body_text: String,
     pub(crate) payloads_text: String,
+    pub(crate) auth_profile_id: Option<AuthProfileId>,
     pub(crate) run_id: Option<IntruderRunId>,
     pub(crate) completed: u32,
     pub(crate) total: u32,
@@ -197,6 +209,7 @@ impl Default for IntruderState {
             headers_text: repeater.headers_text,
             body_text: repeater.body_text,
             payloads_text: String::new(),
+            auth_profile_id: None,
             run_id: None,
             completed: 0,
             total: 0,
@@ -261,6 +274,7 @@ pub struct SuiteApp {
     pub(crate) proxy_metrics: ProxyMetrics,
     pub(crate) history: HistoryState,
     pub(crate) scope: ScopeState,
+    pub(crate) auth: AuthState,
     pub(crate) intercept: InterceptState,
     pub(crate) selected_exchange: Option<Box<ExchangeDetail>>,
     pub(crate) reveal_secrets: bool,
@@ -311,6 +325,7 @@ impl SuiteApp {
             proxy_metrics: ProxyMetrics::default(),
             history: HistoryState::default(),
             scope: ScopeState::default(),
+            auth: AuthState::default(),
             intercept: InterceptState::default(),
             selected_exchange: None,
             reveal_secrets: false,
@@ -405,6 +420,16 @@ impl SuiteApp {
         }
     }
 
+    pub(crate) fn open_auth(&mut self) {
+        self.screen = Screen::Auth;
+        self.auth.error = None;
+        if let Some(project) = self.open_project.clone() {
+            self.submit(OpRequest::ListAuthProfiles {
+                project_id: project.id,
+            });
+        }
+    }
+
     pub(crate) fn open_intercept(&mut self) {
         self.screen = Screen::Intercept;
         self.intercept.error = None;
@@ -435,6 +460,7 @@ impl SuiteApp {
         self.proxy_metrics = ProxyMetrics::default();
         self.history = HistoryState::default();
         self.scope = ScopeState::default();
+        self.auth = AuthState::default();
         self.intercept = InterceptState::default();
         self.selected_exchange = None;
         self.reveal_secrets = false;
@@ -491,9 +517,20 @@ impl SuiteApp {
             captured_body,
             source_body_truncated: exchange.request.body.truncated,
             source_exchange_id: Some(exchange.id),
+            auth_profile_id: None,
             result: None,
         };
         self.screen = Screen::Repeater;
+    }
+
+    fn prune_auth_selections(&mut self) {
+        let known = |id: AuthProfileId| self.auth.profiles.iter().any(|profile| profile.id == id);
+        if self.repeater.auth_profile_id.is_some_and(|id| !known(id)) {
+            self.repeater.auth_profile_id = None;
+        }
+        if self.intruder.auth_profile_id.is_some_and(|id| !known(id)) {
+            self.intruder.auth_profile_id = None;
+        }
     }
 
     pub(crate) fn copy_repeater_to_intruder(&mut self) {
@@ -506,6 +543,7 @@ impl SuiteApp {
             .headers_text
             .clone_from(&self.repeater.headers_text);
         self.intruder.body_text.clone_from(&self.repeater.body_text);
+        self.intruder.auth_profile_id = self.repeater.auth_profile_id;
     }
 
     pub(crate) fn open_target(&mut self) {
@@ -763,6 +801,9 @@ impl SuiteApp {
                 self.open_project = Some(project);
                 self.screen = Screen::Project;
                 self.submit(OpRequest::ListPlugins {
+                    project_id: opened_id,
+                });
+                self.submit(OpRequest::ListAuthProfiles {
                     project_id: opened_id,
                 });
                 self.dialog = Dialog::None;
@@ -1065,6 +1106,36 @@ impl SuiteApp {
                     self.plugins.retain(|info| info.id != plugin_id);
                 }
             }
+            OpOutcome::AuthProfiles { project_id, rows } => {
+                if self.is_active_project(project_id) {
+                    self.auth.profiles = rows;
+                    self.prune_auth_selections();
+                }
+            }
+            OpOutcome::AuthProfileAdded {
+                project_id,
+                profile,
+            } => {
+                if self.is_active_project(project_id) {
+                    self.auth.profiles.push(profile);
+                    self.auth.name_input.clear();
+                    self.auth.headers_input.clear();
+                    self.auth.error = None;
+                    self.set_success("Auth profile added");
+                }
+            }
+            OpOutcome::AuthProfileDeleted {
+                project_id,
+                profile_id,
+            } => {
+                if self.is_active_project(project_id) {
+                    self.auth
+                        .profiles
+                        .retain(|profile| profile.id != profile_id);
+                    self.prune_auth_selections();
+                    self.set_success("Auth profile deleted");
+                }
+            }
             OpOutcome::WsFrames {
                 project_id,
                 exchange_id,
@@ -1112,6 +1183,9 @@ impl SuiteApp {
                 }
                 if let Some(draft) = self.settings.as_mut() {
                     draft.error = Some(message.clone());
+                }
+                if self.screen == Screen::Auth {
+                    self.auth.error = Some(message.clone());
                 }
                 self.set_error(message);
             }
@@ -1410,6 +1484,7 @@ impl App for SuiteApp {
                 Screen::Settings => self.settings_screen(ui),
                 Screen::History => self.history_screen(ui),
                 Screen::Scope => self.scope_screen(ui),
+                Screen::Auth => self.auth_screen(ui),
                 Screen::Exchange => self.exchange_screen(ui),
                 Screen::Repeater => self.repeater_screen(ui),
                 Screen::Intruder => self.intruder_screen(ui),
@@ -1739,6 +1814,58 @@ mod tests {
         assert!(matches!(app.proxy_state, ProxyState::Stopped));
         assert!(app.history.rows.is_empty(), "history should be cleared");
         assert!(app.scope.rules.is_empty(), "scope should be cleared");
+    }
+
+    #[test]
+    fn auth_profile_outcomes_update_list_and_prune_selections() {
+        let (_dir, mut app) = app();
+        let project = project("demo");
+        app.handle_outcome(OpOutcome::Opened {
+            project: project.clone(),
+        });
+
+        let profile = AuthProfile {
+            id: AuthProfileId::generate(),
+            name: "staging".into(),
+            headers: vec![rustsec_common::HeaderField {
+                name: "Authorization".into(),
+                value: b"Bearer t".to_vec(),
+            }],
+            created_at: Utc::now(),
+        };
+        app.handle_outcome(OpOutcome::AuthProfiles {
+            project_id: project.id,
+            rows: vec![profile.clone()],
+        });
+        assert_eq!(app.auth.profiles, vec![profile.clone()]);
+        app.repeater.auth_profile_id = Some(profile.id);
+        app.intruder.auth_profile_id = Some(profile.id);
+        app.copy_repeater_to_intruder();
+        assert_eq!(app.intruder.auth_profile_id, Some(profile.id));
+
+        app.handle_outcome(OpOutcome::AuthProfileDeleted {
+            project_id: project.id,
+            profile_id: profile.id,
+        });
+        assert_eq!(app.auth.profiles, []);
+        assert!(app.repeater.auth_profile_id.is_none());
+        assert!(app.intruder.auth_profile_id.is_none());
+
+        app.auth.name_input = "staging".into();
+        app.auth.headers_input = "Authorization: Bearer t".into();
+        app.handle_outcome(OpOutcome::AuthProfileAdded {
+            project_id: project.id,
+            profile: profile.clone(),
+        });
+        assert_eq!(app.auth.profiles, vec![profile]);
+        assert_eq!(app.auth.name_input, "");
+        assert_eq!(app.auth.headers_input, "");
+
+        app.screen = Screen::Auth;
+        app.handle_outcome(OpOutcome::Failed {
+            message: "bad profile".into(),
+        });
+        assert_eq!(app.auth.error.as_deref(), Some("bad profile"));
     }
 
     #[test]

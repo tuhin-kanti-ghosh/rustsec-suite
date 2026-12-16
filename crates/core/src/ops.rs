@@ -7,11 +7,12 @@ use std::{
 use std::net::SocketAddr;
 
 use rustsec_common::{
-    CaInfo, CapturedExchange, DirectRequest, ExchangeDetail, ExchangeSummary, Finding, FindingId,
-    FindingStatus, HistoryFilter, InterceptAction, IntruderResultSummary, IntruderRunId,
-    NewProject, Note, NoteId, NoteParent, PendingIntercept, PluginHook, PluginId, PluginInfo,
-    ProjectId, ProjectSummary, ProxyMetrics, ProxyState, RequestId, ScanMode, ScanRunId,
-    ScanRunStatus, ScopeKind, ScopeRule, ScopeRuleId, Severity, SiteMapNode,
+    AuthProfile, AuthProfileId, CaInfo, CapturedExchange, DirectRequest, ExchangeDetail,
+    ExchangeSummary, Finding, FindingId, FindingStatus, HeaderField, HistoryFilter,
+    InterceptAction, IntruderResultSummary, IntruderRunId, NewProject, Note, NoteId, NoteParent,
+    PendingIntercept, PluginHook, PluginId, PluginInfo, ProjectId, ProjectSummary, ProxyMetrics,
+    ProxyState, RequestId, ScanMode, ScanRunId, ScanRunStatus, ScopeKind, ScopeRule, ScopeRuleId,
+    Severity, SiteMapNode,
 };
 use rustsec_configuration::{AppConfig, AppPaths};
 use rustsec_event_system::EventBus;
@@ -95,11 +96,13 @@ pub enum OpRequest {
     SendRepeater {
         project_id: ProjectId,
         request: DirectRequest,
+        auth_profile_id: Option<AuthProfileId>,
     },
     StartIntruder {
         project_id: ProjectId,
         template: DirectRequest,
         payloads: Vec<String>,
+        auth_profile_id: Option<AuthProfileId>,
     },
     IntruderStatus,
     CancelIntruder,
@@ -163,6 +166,18 @@ pub enum OpRequest {
     DeletePlugin {
         project_id: ProjectId,
         plugin_id: PluginId,
+    },
+    ListAuthProfiles {
+        project_id: ProjectId,
+    },
+    AddAuthProfile {
+        project_id: ProjectId,
+        name: String,
+        headers: Vec<HeaderField>,
+    },
+    DeleteAuthProfile {
+        project_id: ProjectId,
+        profile_id: AuthProfileId,
     },
 }
 
@@ -336,6 +351,18 @@ pub enum OpOutcome {
     PluginDeleted {
         project_id: ProjectId,
         plugin_id: PluginId,
+    },
+    AuthProfiles {
+        project_id: ProjectId,
+        rows: Vec<AuthProfile>,
+    },
+    AuthProfileAdded {
+        project_id: ProjectId,
+        profile: AuthProfile,
+    },
+    AuthProfileDeleted {
+        project_id: ProjectId,
+        profile_id: AuthProfileId,
     },
     Failed {
         message: String,
@@ -622,7 +649,11 @@ async fn handle_network(core: &SuiteCore, request: OpRequest) -> OpOutcome {
         OpRequest::SendRepeater {
             project_id,
             request,
-        } => match core.send_repeater(project_id, &request).await {
+            auth_profile_id,
+        } => match core
+            .send_repeater(project_id, &request, auth_profile_id)
+            .await
+        {
             Ok(exchange) => OpOutcome::RepeaterSent {
                 project_id,
                 exchange: Box::new(exchange),
@@ -633,7 +664,11 @@ async fn handle_network(core: &SuiteCore, request: OpRequest) -> OpOutcome {
             project_id,
             template,
             payloads,
-        } => match core.start_intruder(project_id, &template, payloads).await {
+            auth_profile_id,
+        } => match core
+            .start_intruder(project_id, &template, payloads, auth_profile_id)
+            .await
+        {
             Ok((run_id, total)) => OpOutcome::IntruderStarted {
                 project_id,
                 run_id,
@@ -793,6 +828,33 @@ async fn handle_network(core: &SuiteCore, request: OpRequest) -> OpOutcome {
             Ok(plugin_id) => OpOutcome::PluginDeleted {
                 project_id,
                 plugin_id,
+            },
+            Err(error) => failed(&error),
+        },
+        OpRequest::ListAuthProfiles { project_id } => {
+            match core.list_auth_profiles(project_id).await {
+                Ok(rows) => OpOutcome::AuthProfiles { project_id, rows },
+                Err(error) => failed(&error),
+            }
+        }
+        OpRequest::AddAuthProfile {
+            project_id,
+            name,
+            headers,
+        } => match core.add_auth_profile(project_id, &name, headers).await {
+            Ok(profile) => OpOutcome::AuthProfileAdded {
+                project_id,
+                profile,
+            },
+            Err(error) => failed(&error),
+        },
+        OpRequest::DeleteAuthProfile {
+            project_id,
+            profile_id,
+        } => match core.delete_auth_profile(project_id, profile_id).await {
+            Ok(()) => OpOutcome::AuthProfileDeleted {
+                project_id,
+                profile_id,
             },
             Err(error) => failed(&error),
         },

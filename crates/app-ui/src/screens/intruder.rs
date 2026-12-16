@@ -8,7 +8,10 @@ use rustsec_core::OpRequest;
 
 use crate::{SuiteApp, theme, widgets};
 
-use super::repeater::parse_header_lines;
+use super::{
+    auth::{auth_profile_picker, selected_auth_profile_hint},
+    repeater::parse_header_lines,
+};
 
 impl SuiteApp {
     #[allow(clippy::too_many_lines)]
@@ -89,7 +92,21 @@ impl SuiteApp {
                             ui.label("Path");
                             ui.add(egui::TextEdit::singleline(&mut self.intruder.path).desired_width(420.0));
                             ui.end_row();
+                            ui.label("Auth profile");
+                            auth_profile_picker(
+                                ui,
+                                "intruder_auth_profile",
+                                &self.auth.profiles,
+                                &mut self.intruder.auth_profile_id,
+                            );
+                            ui.end_row();
                         });
+                    if let Some(hint) = selected_auth_profile_hint(
+                        &self.auth.profiles,
+                        self.intruder.auth_profile_id,
+                    ) {
+                        widgets::muted(ui, hint);
+                    }
                     ui.add_space(8.0);
                     ui.label(RichText::new("Headers").strong());
                     ui.add(
@@ -140,6 +157,7 @@ impl SuiteApp {
                                 project_id: project.id,
                                 template,
                                 payloads,
+                                auth_profile_id: self.intruder.auth_profile_id,
                             });
                         }
                     });

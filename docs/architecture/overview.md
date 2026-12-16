@@ -220,10 +220,18 @@ normalized per hop; HTTP/1.0, `Connection: close`, close-delimited responses,
 and origin-close responses end the client connection. Plain HTTP still opens a
 fresh upstream connection per exchange.
 
-Remaining roadmap (designed-for but not implemented): auth profiles, report
-templates, upstream keep-alive pooling for plain HTTP, and large-body file
-spill. These are documented here so the boundary is explicit rather than
-implied.
+Phase 12 notes: auth profiles are per-project named header sets stored as JSON
+in `auth_profiles` (migration `0009`), validated on create (token header names,
+no control characters or CR/LF, unique names and header names, bounded count
+and size), and applied in core at send time. Repeater applies the selected
+profile after header plugins; Intruder applies it to the template before
+fan-out. Profile headers replace same-named request headers
+case-insensitively and are appended in profile order. Values are masked in the
+UI until revealed and never logged.
+
+Remaining roadmap (designed-for but not implemented): report templates,
+upstream keep-alive pooling for plain HTTP, and large-body file spill. These
+are documented here so the boundary is explicit rather than implied.
 
 ## 6. TLS interception workflow (Phase 3 implemented)
 
@@ -288,7 +296,7 @@ CREATE TABLE project_metadata (
 );
 ```
 
-The planned project schema (later phases) adds `scope_rules`, `http_exchanges`,
+The full project schema (implemented across later phases) adds `scope_rules`, `http_exchanges`,
 `http_headers`, `http_bodies`, `site_map_entries`, `findings`, `scan_runs`,
 `repeater_collections`, `intruder_attacks`, `auth_profiles`, `plugins`, `notes`, and
 `report_templates`. Large history tables are paginated; bodies above a threshold live in

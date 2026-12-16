@@ -25,6 +25,11 @@ RustSec Suite sits between your browser or CLI tool and the target:
   you reveal them.
 - **Repeater.** Edit and resend any captured request, or start blank. Sends are
   scope-checked and recorded like proxied traffic.
+- **Auth profiles.** Save named header sets per project (for example a bearer
+  token and session cookie) and select one in the Repeater or Intruder. Profile
+  headers are applied at send time after header plugins and replace request
+  headers with the same name, case-insensitively. Values stay masked in the Auth
+  profiles screen until revealed.
 - **Intercept.** Pause requests or responses in the proxy, edit method, path,
   status, headers, and body, then forward or drop. A hold timeout forwards
   untouched messages so a forgotten breakpoint cannot hang a connection, and

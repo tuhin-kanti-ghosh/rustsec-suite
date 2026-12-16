@@ -7,7 +7,10 @@ use rustsec_core::OpRequest;
 
 use crate::{
     SuiteApp,
-    screens::exchange::{body_notice, body_preview, headers_text},
+    screens::{
+        auth::{auth_profile_picker, selected_auth_profile_hint},
+        exchange::{body_notice, body_preview, headers_text},
+    },
     theme, widgets,
 };
 
@@ -119,8 +122,23 @@ impl SuiteApp {
                                     .desired_width(420.0),
                             );
                             ui.end_row();
+
+                            ui.label("Auth profile");
+                            auth_profile_picker(
+                                ui,
+                                "repeater_auth_profile",
+                                &self.auth.profiles,
+                                &mut self.repeater.auth_profile_id,
+                            );
+                            ui.end_row();
                         });
 
+                    if let Some(hint) = selected_auth_profile_hint(
+                        &self.auth.profiles,
+                        self.repeater.auth_profile_id,
+                    ) {
+                        widgets::muted(ui, hint);
+                    }
                     ui.add_space(8.0);
                     ui.label(RichText::new("Headers").strong());
                     ui.add(
@@ -167,6 +185,7 @@ impl SuiteApp {
                             self.submit(OpRequest::SendRepeater {
                                 project_id: project.id,
                                 request,
+                                auth_profile_id: self.repeater.auth_profile_id,
                             });
                         }
                         if ui.button("Reset").clicked() {

@@ -208,7 +208,7 @@ pub enum ScopeStatus {
 }
 
 /// One header field. Values are raw bytes and may contain obs-text.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HeaderField {
     pub name: String,
     pub value: Vec<u8>,

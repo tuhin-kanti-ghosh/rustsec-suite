@@ -4064,6 +4064,7 @@ version = "0.9.2"
 dependencies = [
  "chrono",
  "rustsec-common",
+ "serde_json",
  "sqlx",
  "tempfile",
  "thiserror 2.0.21",

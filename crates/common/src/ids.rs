@@ -213,6 +213,31 @@ impl FromStr for ScopeRuleId {
     }
 }
 
+/// Strongly typed identifier for one auth profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AuthProfileId(Uuid);
+
+impl AuthProfileId {
+    #[must_use]
+    pub fn generate() -> Self {
+        Self(Uuid::new_v4())
+    }
+}
+
+impl fmt::Display for AuthProfileId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl FromStr for AuthProfileId {
+    type Err = IdParseError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Ok(Self(value.parse()?))
+    }
+}
+
 /// Error returned when an identifier does not parse.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("invalid id: {0}")]
@@ -241,11 +266,17 @@ mod tests {
         assert_eq!(request.to_string().parse::<RequestId>().unwrap(), request);
         let rule = ScopeRuleId::generate();
         assert_eq!(rule.to_string().parse::<ScopeRuleId>().unwrap(), rule);
+        let profile = AuthProfileId::generate();
+        assert_eq!(
+            profile.to_string().parse::<AuthProfileId>().unwrap(),
+            profile
+        );
     }
 
     #[test]
     fn invalid_request_and_scope_ids_are_rejected() {
         assert!("not-a-uuid".parse::<RequestId>().is_err());
         assert!("not-a-uuid".parse::<ScopeRuleId>().is_err());
+        assert!("not-a-uuid".parse::<AuthProfileId>().is_err());
     }
 }
