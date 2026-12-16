@@ -1081,6 +1081,23 @@ impl SuiteCore {
             .map_or_else(Vec::new, |running| running.handle.intercept().list())
     }
 
+    pub fn resolve_all_intercepts(
+        &self,
+        project_id: ProjectId,
+        drop: bool,
+    ) -> Result<usize, CoreError> {
+        let guard = self.proxy.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(running) = guard
+            .as_ref()
+            .filter(|running| running.project_id == project_id)
+        else {
+            return Err(CoreError::Proxy(rustsec_proxy::ProxyError::Runtime(
+                "the proxy is not running for this project".into(),
+            )));
+        };
+        Ok(running.handle.intercept().resolve_all(drop))
+    }
+
     pub fn resolve_intercept(
         &self,
         project_id: ProjectId,

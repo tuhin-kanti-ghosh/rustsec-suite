@@ -2,7 +2,9 @@ use std::io;
 
 use rustsec_common::BodyRef;
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt,
+};
 
 use crate::http::BodyFraming;
 
@@ -67,7 +69,7 @@ pub(crate) async fn relay_body<R, W>(
     idle: Option<std::time::Duration>,
 ) -> io::Result<u64>
 where
-    R: AsyncRead + Unpin,
+    R: AsyncRead + AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
     match framing {
@@ -165,52 +167,60 @@ where
     Ok(total)
 }
 
-async fn read_line<R>(
-    reader: &mut BufReader<R>,
-    idle: Option<std::time::Duration>,
-) -> io::Result<Vec<u8>>
+async fn read_line<R>(reader: &mut R, idle: Option<std::time::Duration>) -> io::Result<Vec<u8>>
 where
-    R: AsyncRead + Unpin,
+    R: AsyncBufRead + Unpin,
 {
     let mut line = Vec::new();
     with_idle(idle, reader.read_until(b'\n', &mut line)).await?;
     Ok(line)
 }
 
-async fn relay_chunked<R, W>(
+fn parse_chunk_size(line: &[u8]) -> io::Result<u64> {
+    if line.is_empty() || line.len() > MAX_CHUNK_SIZE_LINE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid chunk size line",
+        ));
+    }
+    let text = String::from_utf8_lossy(line);
+    let size_text = text
+        .trim_end_matches(['\r', '\n'])
+        .split(';')
+        .next()
+        .unwrap_or("");
+    u64::from_str_radix(size_text.trim(), 16)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid chunk size"))
+}
+
+/// Result of reading a chunked body up to a size limit. When the limit is
+/// crossed, the chunk-size line that crossed it is returned so the caller can
+/// stream the prefix and the rest of the wire body without losing bytes.
+#[derive(Debug)]
+pub(crate) enum ChunkedRead {
+    Complete(Vec<u8>),
+    Overflow {
+        decoded: Vec<u8>,
+        pending_line: Vec<u8>,
+    },
+}
+
+pub(crate) async fn read_chunked_bounded<R>(
     reader: &mut R,
-    writer: &mut W,
-    capture: &mut BodyCapture,
+    limit: u64,
     idle: Option<std::time::Duration>,
-) -> io::Result<u64>
+) -> io::Result<ChunkedRead>
 where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
+    R: AsyncRead + AsyncBufRead + Unpin,
 {
-    let mut buffered = BufReader::new(reader);
-    let mut total = 0u64;
+    let mut body = Vec::new();
     loop {
-        let line = read_line(&mut buffered, idle).await?;
-        if line.is_empty() || line.len() > MAX_CHUNK_SIZE_LINE {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid chunk size line",
-            ));
-        }
-        with_idle(idle, writer.write_all(&line)).await?;
-        let text = String::from_utf8_lossy(&line);
-        let size_text = text
-            .trim_end_matches(['\r', '\n'])
-            .split(';')
-            .next()
-            .unwrap_or("");
-        let size = u64::from_str_radix(size_text.trim(), 16)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid chunk size"))?;
+        let line = read_line(reader, idle).await?;
+        let size = parse_chunk_size(&line)?;
         if size == 0 {
-            // Trailers until an empty line, bounded.
             let mut trailer_bytes = 0usize;
             loop {
-                let trailer = read_line(&mut buffered, idle).await?;
+                let trailer = read_line(reader, idle).await?;
                 if trailer.is_empty() {
                     return Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
@@ -224,26 +234,156 @@ where
                         "trailers too large",
                     ));
                 }
-                with_idle(idle, writer.write_all(&trailer)).await?;
                 if trailer == b"\r\n" || trailer == b"\n" {
                     break;
                 }
             }
-            with_idle(idle, writer.flush()).await?;
-            return Ok(total);
+            return Ok(ChunkedRead::Complete(body));
         }
-        let copied = relay_exact(&mut buffered, writer, size, capture, idle).await?;
-        total += copied;
-        // Trailing CRLF after chunk data, relayed raw.
+        let next_len = (body.len() as u64).checked_add(size);
+        if next_len.is_none_or(|len| len > limit) {
+            return Ok(ChunkedRead::Overflow {
+                decoded: body,
+                pending_line: line,
+            });
+        }
+        let start = body.len();
+        let size_usize = usize::try_from(size)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "chunk too large"))?;
+        body.resize(start + size_usize, 0);
+        with_idle(idle, reader.read_exact(&mut body[start..])).await?;
         let mut crlf = [0u8; 2];
-        with_idle(idle, buffered.read_exact(&mut crlf)).await?;
+        with_idle(idle, reader.read_exact(&mut crlf)).await?;
         if &crlf != b"\r\n" {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "missing chunk CRLF",
             ));
         }
-        with_idle(idle, writer.write_all(&crlf)).await?;
+    }
+}
+
+async fn relay_chunk_crlf<R, W>(
+    reader: &mut R,
+    writer: &mut W,
+    idle: Option<std::time::Duration>,
+) -> io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut crlf = [0u8; 2];
+    with_idle(idle, reader.read_exact(&mut crlf)).await?;
+    if &crlf != b"\r\n" {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "missing chunk CRLF",
+        ));
+    }
+    with_idle(idle, writer.write_all(&crlf)).await?;
+    Ok(())
+}
+
+async fn relay_trailers<R, W>(
+    reader: &mut R,
+    writer: &mut W,
+    idle: Option<std::time::Duration>,
+) -> io::Result<()>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut trailer_bytes = 0usize;
+    loop {
+        let trailer = read_line(reader, idle).await?;
+        if trailer.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "chunked body ended in trailers",
+            ));
+        }
+        trailer_bytes += trailer.len();
+        if trailer_bytes > MAX_TRAILERS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "trailers too large",
+            ));
+        }
+        with_idle(idle, writer.write_all(&trailer)).await?;
+        if trailer == b"\r\n" || trailer == b"\n" {
+            return Ok(());
+        }
+    }
+}
+
+async fn relay_chunked<R, W>(
+    reader: &mut R,
+    writer: &mut W,
+    capture: &mut BodyCapture,
+    idle: Option<std::time::Duration>,
+) -> io::Result<u64>
+where
+    R: AsyncRead + AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut total = 0u64;
+    loop {
+        let line = read_line(reader, idle).await?;
+        let size = parse_chunk_size(&line)?;
+        with_idle(idle, writer.write_all(&line)).await?;
+        if size == 0 {
+            relay_trailers(reader, writer, idle).await?;
+            with_idle(idle, writer.flush()).await?;
+            return Ok(total);
+        }
+        let copied = relay_exact(reader, writer, size, capture, idle).await?;
+        total += copied;
+        relay_chunk_crlf(reader, writer, idle).await?;
+    }
+}
+
+/// Streams the remaining chunked body after `read_chunked_bounded` stopped at
+/// `pending_line`, first emitting `decoded` as one valid chunk when non-empty.
+pub(crate) async fn relay_chunked_overflow<R, W>(
+    reader: &mut R,
+    writer: &mut W,
+    decoded: &[u8],
+    pending_line: &[u8],
+    capture: &mut BodyCapture,
+    idle: Option<std::time::Duration>,
+) -> io::Result<u64>
+where
+    R: AsyncRead + AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    capture.push(decoded);
+    let mut total = decoded.len() as u64;
+    if !decoded.is_empty() {
+        let header = format!("{:x}\r\n", decoded.len());
+        with_idle(idle, writer.write_all(header.as_bytes())).await?;
+        with_idle(idle, writer.write_all(decoded)).await?;
+        with_idle(idle, writer.write_all(b"\r\n")).await?;
+    }
+    let size = parse_chunk_size(pending_line)?;
+    with_idle(idle, writer.write_all(pending_line)).await?;
+    if size == 0 {
+        relay_trailers(reader, writer, idle).await?;
+        with_idle(idle, writer.flush()).await?;
+        return Ok(total);
+    }
+    total += relay_exact(reader, writer, size, capture, idle).await?;
+    relay_chunk_crlf(reader, writer, idle).await?;
+    loop {
+        let line = read_line(reader, idle).await?;
+        let size = parse_chunk_size(&line)?;
+        with_idle(idle, writer.write_all(&line)).await?;
+        if size == 0 {
+            relay_trailers(reader, writer, idle).await?;
+            with_idle(idle, writer.flush()).await?;
+            return Ok(total);
+        }
+        total += relay_exact(reader, writer, size, capture, idle).await?;
+        relay_chunk_crlf(reader, writer, idle).await?;
     }
 }
 
@@ -357,5 +497,57 @@ mod tests {
     async fn fixed_body_read_rejects_a_short_body() {
         let mut input: &[u8] = b"hi";
         assert!(read_fixed_body(&mut input, 5, None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn chunked_bounded_read_decodes_a_complete_body() {
+        let mut input: &[u8] = b"5\r\nhello\r\n6\r\n world\r\n0\r\nX-Trailer: 1\r\n\r\n";
+        match read_chunked_bounded(&mut input, 1024, None).await.unwrap() {
+            ChunkedRead::Complete(body) => assert_eq!(body, b"hello world"),
+            other @ ChunkedRead::Overflow { .. } => {
+                panic!("expected complete body, got {other:?}")
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn chunked_bounded_read_reports_overflow_at_the_crossing_chunk() {
+        let mut input: &[u8] = b"3\r\nabc\r\n4\r\ndefg\r\n0\r\n\r\n";
+        match read_chunked_bounded(&mut input, 5, None).await.unwrap() {
+            ChunkedRead::Overflow {
+                decoded,
+                pending_line,
+            } => {
+                assert_eq!(decoded, b"abc");
+                assert_eq!(pending_line, b"4\r\n");
+            }
+            other @ ChunkedRead::Complete(_) => {
+                panic!("expected overflow, got {other:?}")
+            }
+        }
+        assert_eq!(input, b"defg\r\n0\r\n\r\n");
+    }
+
+    #[tokio::test]
+    async fn chunked_overflow_relay_emits_the_prefix_and_preserves_the_rest() {
+        let mut input: &[u8] = b"defg\r\n3\r\nxyz\r\n0\r\nX-T: 1\r\n\r\n";
+        let mut output: Vec<u8> = Vec::new();
+        let mut capture = BodyCapture::new(1024);
+        let sent = relay_chunked_overflow(
+            &mut input,
+            &mut output,
+            b"abc",
+            b"4\r\n",
+            &mut capture,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(sent, 10);
+        assert_eq!(
+            output,
+            b"3\r\nabc\r\n4\r\ndefg\r\n3\r\nxyz\r\n0\r\nX-T: 1\r\n\r\n"
+        );
+        assert_eq!(capture.finish().captured, b"abcdefgxyz");
     }
 }

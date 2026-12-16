@@ -164,6 +164,25 @@ fn connection_tokens(headers: &[HeaderField]) -> HashSet<String> {
     tokens
 }
 
+pub(crate) fn connection_has_token(headers: &[HeaderField], token: &str) -> bool {
+    connection_tokens(headers).contains(&token.to_ascii_lowercase())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConnectionMode {
+    Close,
+    KeepAlive,
+}
+
+impl ConnectionMode {
+    fn header_line(self) -> &'static [u8] {
+        match self {
+            Self::Close => b"Connection: close\r\n",
+            Self::KeepAlive => b"Connection: keep-alive\r\n",
+        }
+    }
+}
+
 fn parse_authority(value: &str, default_port: Option<u16>) -> Result<(String, u16), HttpError> {
     let value = value.trim();
     if value.is_empty() || value.contains('@') || value.chars().any(char::is_whitespace) {
@@ -462,6 +481,7 @@ pub(crate) fn serialize_request_head(
     origin_form: &str,
     _version: HttpVersion,
     headers: &[HeaderField],
+    connection: ConnectionMode,
 ) -> Vec<u8> {
     let skip = hop_by_hop(headers);
     let mut out = format!("{method} {origin_form} HTTP/1.1\r\n").into_bytes();
@@ -471,7 +491,8 @@ pub(crate) fn serialize_request_head(
         }
         write_header_line(&mut out, &header.name, &header.value);
     }
-    out.extend_from_slice(b"Connection: close\r\n\r\n");
+    out.extend_from_slice(connection.header_line());
+    out.extend_from_slice(b"\r\n");
     out
 }
 
@@ -479,6 +500,7 @@ pub(crate) fn serialize_response_head(
     status: u16,
     version: HttpVersion,
     headers: &[HeaderField],
+    connection: ConnectionMode,
 ) -> Vec<u8> {
     let skip = hop_by_hop(headers);
     let version_text = match version {
@@ -498,7 +520,8 @@ pub(crate) fn serialize_response_head(
         }
         write_header_line(&mut out, &header.name, &header.value);
     }
-    out.extend_from_slice(b"Connection: close\r\n\r\n");
+    out.extend_from_slice(connection.header_line());
+    out.extend_from_slice(b"\r\n");
     out
 }
 
@@ -757,12 +780,75 @@ mod tests {
                 value: b"secret".to_vec(),
             },
         ];
-        let head = serialize_request_head("GET", "/a", HttpVersion::Http11, &headers);
+        let head = serialize_request_head(
+            "GET",
+            "/a",
+            HttpVersion::Http11,
+            &headers,
+            ConnectionMode::Close,
+        );
         assert!(head.starts_with(b"GET /a HTTP/1.1\r\n"));
         assert!(head.ends_with(b"Connection: close\r\n\r\n"));
         let text = String::from_utf8_lossy(&head);
         assert!(!text.contains("X-Hop"));
         assert!(!text.contains("secret"));
+    }
+
+    #[test]
+    fn serializes_keep_alive_connections_and_strips_hop_by_hop() {
+        let headers = vec![
+            HeaderField {
+                name: "Host".into(),
+                value: b"example.com".to_vec(),
+            },
+            HeaderField {
+                name: "Connection".into(),
+                value: b"close, X-Hop".to_vec(),
+            },
+            HeaderField {
+                name: "X-Hop".into(),
+                value: b"secret".to_vec(),
+            },
+            HeaderField {
+                name: "X-Keep".into(),
+                value: b"yes".to_vec(),
+            },
+        ];
+        let head = serialize_request_head(
+            "GET",
+            "/a",
+            HttpVersion::Http11,
+            &headers,
+            ConnectionMode::KeepAlive,
+        );
+        assert!(head.ends_with(b"Connection: keep-alive\r\n\r\n"));
+        let text = String::from_utf8_lossy(&head);
+        assert!(text.contains("X-Keep: yes"));
+        assert!(!text.contains("X-Hop"));
+        assert!(!text.contains("Connection: close"));
+
+        let response = serialize_response_head(
+            200,
+            HttpVersion::Http11,
+            &headers,
+            ConnectionMode::KeepAlive,
+        );
+        let text = String::from_utf8_lossy(&response);
+        assert!(text.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(text.ends_with("Connection: keep-alive\r\n\r\n"));
+        assert!(text.contains("X-Keep: yes"));
+        assert!(!text.contains("X-Hop"));
+    }
+
+    #[test]
+    fn detects_connection_tokens_case_insensitively() {
+        let headers = vec![HeaderField {
+            name: "Connection".into(),
+            value: b"keep-alive, Close".to_vec(),
+        }];
+        assert!(connection_has_token(&headers, "close"));
+        assert!(connection_has_token(&headers, "keep-alive"));
+        assert!(!connection_has_token(&headers, "upgrade"));
     }
 
     #[test]

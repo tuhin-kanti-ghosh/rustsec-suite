@@ -1,4 +1,7 @@
-use rustsec_common::{InterceptConfig, InterceptDirection, InterceptPart, MatchReplaceRule};
+use rustsec_common::{
+    InterceptConfig, InterceptDirection, InterceptPart, MAX_INTERCEPT_HOLD_SECS,
+    MIN_INTERCEPT_HOLD_SECS, MatchReplaceRule,
+};
 
 #[test]
 fn defaults_are_off_and_valid() {
@@ -62,4 +65,23 @@ fn enabled_rules_are_filtered_by_direction() {
         config.enabled_rules(InterceptDirection::Response).count(),
         0
     );
+}
+
+#[test]
+fn hold_timeout_defaults_within_bounds() {
+    let config = InterceptConfig::default();
+    assert!(
+        (MIN_INTERCEPT_HOLD_SECS..=MAX_INTERCEPT_HOLD_SECS).contains(&config.hold_timeout_secs)
+    );
+    config.validate().unwrap();
+    let too_short = InterceptConfig {
+        hold_timeout_secs: MIN_INTERCEPT_HOLD_SECS - 1,
+        ..InterceptConfig::default()
+    };
+    assert!(too_short.validate().is_err());
+    let too_long = InterceptConfig {
+        hold_timeout_secs: MAX_INTERCEPT_HOLD_SECS + 1,
+        ..InterceptConfig::default()
+    };
+    assert!(too_long.validate().is_err());
 }

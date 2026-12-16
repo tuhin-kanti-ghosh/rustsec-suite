@@ -7,6 +7,8 @@ use crate::{HeaderField, RequestId};
 pub const MIN_INTERCEPT_BODY: u64 = 1024;
 pub const MAX_INTERCEPT_BODY: u64 = 64 * 1024 * 1024;
 pub const MAX_INTERCEPT_RULES: usize = 64;
+pub const MIN_INTERCEPT_HOLD_SECS: u64 = 5;
+pub const MAX_INTERCEPT_HOLD_SECS: u64 = 3600;
 pub const MAX_RULE_SEARCH: usize = 4096;
 pub const MAX_RULE_REPLACEMENT: usize = 64 * 1024;
 
@@ -19,6 +21,8 @@ pub struct InterceptConfig {
     /// Bodies larger than this are forwarded without pausing, so a huge upload
     /// cannot be held in memory by the proxy.
     pub max_body_bytes: u64,
+    /// A paused message is forwarded unchanged after this many seconds.
+    pub hold_timeout_secs: u64,
     pub rules: Vec<MatchReplaceRule>,
 }
 
@@ -28,6 +32,7 @@ impl Default for InterceptConfig {
             requests: false,
             responses: false,
             max_body_bytes: 1024 * 1024,
+            hold_timeout_secs: 120,
             rules: Vec::new(),
         }
     }
@@ -38,6 +43,11 @@ impl InterceptConfig {
         if !(MIN_INTERCEPT_BODY..=MAX_INTERCEPT_BODY).contains(&self.max_body_bytes) {
             return Err(format!(
                 "proxy.intercept.max_body_bytes must be between {MIN_INTERCEPT_BODY} and {MAX_INTERCEPT_BODY}"
+            ));
+        }
+        if !(MIN_INTERCEPT_HOLD_SECS..=MAX_INTERCEPT_HOLD_SECS).contains(&self.hold_timeout_secs) {
+            return Err(format!(
+                "proxy.intercept.hold_timeout_secs must be between {MIN_INTERCEPT_HOLD_SECS} and {MAX_INTERCEPT_HOLD_SECS}"
             ));
         }
         if self.rules.len() > MAX_INTERCEPT_RULES {
@@ -211,6 +221,21 @@ pub struct InterceptEdit {
     pub status: Option<u16>,
     pub headers: Vec<HeaderField>,
     pub body: Vec<u8>,
+}
+
+impl PendingIntercept {
+    /// The unchanged message as a forward decision, used by bulk forward and
+    /// hold expiry.
+    #[must_use]
+    pub fn unchanged_edit(&self) -> InterceptEdit {
+        InterceptEdit {
+            method: self.method.clone(),
+            target: self.target.clone(),
+            status: self.status,
+            headers: self.headers.clone(),
+            body: self.body.clone(),
+        }
+    }
 }
 
 /// What to do with a paused message.

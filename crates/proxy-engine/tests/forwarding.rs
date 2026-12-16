@@ -15,7 +15,7 @@ async fn captures_a_get_exchange() {
     client
         .write_all(
             format!(
-                "GET http://127.0.0.1:{}/a HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+                "GET http://127.0.0.1:{}/a HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
                 origin.port(),
                 origin.port()
             )
@@ -45,7 +45,7 @@ async fn captures_a_post_with_body() {
     let response = send_raw(
         &env.addr,
         format!(
-            "POST http://127.0.0.1:{}/submit HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: 4\r\n\r\nping",
+            "POST http://127.0.0.1:{}/submit HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\nContent-Length: 4\r\n\r\nping",
             origin.port(),
             origin.port()
         )
@@ -97,7 +97,7 @@ async fn malformed_upstream_keeps_partial_head_bytes() {
     let response = send_raw(
         &env.addr,
         format!(
-            "GET http://127.0.0.1:{}/ HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+            "GET http://127.0.0.1:{}/ HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
             origin.port(),
             origin.port()
         )

@@ -708,6 +708,18 @@ impl SuiteApp {
                     self.refresh_intercept_editor();
                 }
             }
+            AppEvent::InterceptExpired {
+                project_id,
+                request_id: _,
+                stage,
+            } => {
+                if self.is_active_project(project_id) {
+                    self.push_activity(
+                        Some(project_id),
+                        format!("{} timed out; forwarded unchanged", stage.label()),
+                    );
+                }
+            }
         }
     }
 
@@ -820,6 +832,26 @@ impl SuiteApp {
                     } else {
                         self.set_error("The connection was already closed; nothing was forwarded");
                     }
+                }
+            }
+            OpOutcome::InterceptsResolved {
+                project_id,
+                dropped,
+                count,
+            } => {
+                if self.is_active_project(project_id) {
+                    if count > 0 {
+                        self.intercept.pending.clear();
+                        self.intercept.editing = None;
+                        self.intercept.body.clear();
+                        self.intercept.headers.clear();
+                        self.intercept.error = None;
+                    }
+                    let action = if dropped { "Dropped" } else { "Forwarded" };
+                    self.set_success(format!(
+                        "{action} {count} paused {}",
+                        if count == 1 { "message" } else { "messages" }
+                    ));
                 }
             }
             OpOutcome::Scope {

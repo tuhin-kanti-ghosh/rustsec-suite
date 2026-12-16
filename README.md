@@ -11,8 +11,8 @@ and Windows.
 
 RustSec Suite sits between your browser or CLI tool and the target:
 
-- **Proxy.** HTTP/1.1 forward proxy with strict parsing, streamed bodies, and capped
-  capture. Binds to loopback by default.
+- **Proxy.** HTTP/1.1 forward proxy with strict parsing, streamed bodies, capped
+  capture, and persistent client connections. Binds to loopback by default.
 - **HTTPS interception.** Optional. Generates a local CA, mints per-host
   certificates, and opens the upstream connection with normal certificate
   verification, which is never disabled.
@@ -26,9 +26,11 @@ RustSec Suite sits between your browser or CLI tool and the target:
 - **Repeater.** Edit and resend any captured request, or start blank. Sends are
   scope-checked and recorded like proxied traffic.
 - **Intercept.** Pause requests or responses in the proxy, edit method, path,
-  status, headers, and body, then forward or drop. Match-and-replace rules rewrite
-  headers or bodies automatically. The destination authority stays fixed while a
-  message is paused, and framing headers are recomputed after every edit.
+  status, headers, and body, then forward or drop. A hold timeout forwards
+  untouched messages so a forgotten breakpoint cannot hang a connection, and
+  Forward all/Drop all clears every pending message. Match-and-replace rules
+  rewrite headers or bodies automatically. The destination authority stays fixed
+  while a message is paused, and framing headers are recomputed after every edit.
 - **Intruder.** Sniper mode: one `{{payload}}` marker, up to 5,000 payloads, 10
   concurrent sends, per-payload results.
 - **Scanner and site map.** Passive header/cookie checks and limited active probes
@@ -50,10 +52,15 @@ closing the window shuts it down cleanly.
 
 HTTP/2 or QUIC interception (ALPN is `http/1.1` only), upstream mutual TLS,
 certificate-pinning bypass, redirect following in the Repeater, Intruder modes
-other than Sniper, client keep-alive (one exchange per connection), and body
-file-spooling (captured bodies are capped in the database). Interception does not
-pause chunked bodies or bodies above the configured limit; those are forwarded
-unchanged. WebSocket frames bypass interception. Clients that pin certificates or
+other than Sniper, upstream keep-alive pooling for plain HTTP, and body spooling
+(captured bodies are capped in the database). Close-delimited bodies and bodies
+above the configured interception limit are forwarded without being paused;
+chunked bodies are paused only while their decoded size fits the limit, and an
+oversized chunked stream falls back to streaming with a warning. A buffered
+chunked message is forwarded with `Content-Length` and its trailers are dropped.
+WebSocket frames bypass interception. Client connections are kept alive for
+HTTP/1.1; intercepted HTTPS tunnels reuse one upstream TLS connection and close
+the client connection when the origin closes it. Clients that pin certificates or
 require mTLS cannot be intercepted; those connections fail with a recorded error.
 
 ## Install
@@ -125,14 +132,20 @@ curl --cacert <data>/ca/rustsec-ca.crt -x http://127.0.0.1:8080 https://example.
 Open **Intercept** from the project screen. Enable **Pause requests** or
 **Pause responses**, then click **Apply settings**. The next matching message
 stays open in the proxy until you edit it and press **Forward**, or press
-**Drop** to close the exchange without forwarding.
+**Drop** to close the exchange without forwarding. **Forward all** and **Drop all**
+resolve every pending message at once. A message left paused is forwarded
+unchanged after the hold timeout (default 120 seconds, configurable from 5 to
+3600).
 
-Only one message per connection is held, and at most 16 messages are buffered
-at once. Bodies are paused only when they are fixed-length and at or below the
-configured body limit; chunked bodies and oversized bodies pass through. The
-host, scheme, and port are not editable while paused, so an edit cannot move a
-request outside the project scope. Framing headers such as `Content-Length`
-and `Transfer-Encoding` are recalculated after every edit.
+At most 16 messages are held at once, and each connection handles one exchange at
+a time. Fixed-length and chunked bodies are paused when they are at or below the
+configured body limit; close-delimited and oversized bodies pass through without
+being paused, with a warning when interception or a body rule had to skip them. A
+paused chunked body is decoded for editing and forwarded with `Content-Length`
+instead of chunked framing, with trailers dropped. The host, scheme, and port are
+not editable while paused, so an edit cannot move a request outside the project
+scope. Framing headers such as `Content-Length` and `Transfer-Encoding` are
+recalculated after every edit.
 
 **Match and replace** rules rewrite header values or bodies without pausing.
 Rules apply in order, and a rule never touches framing headers.

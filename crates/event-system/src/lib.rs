@@ -101,6 +101,11 @@ pub enum AppEvent {
         project_id: ProjectId,
         request_id: RequestId,
     },
+    InterceptExpired {
+        project_id: ProjectId,
+        request_id: RequestId,
+        stage: InterceptStage,
+    },
 }
 
 #[derive(Debug, Clone)]

@@ -53,6 +53,10 @@ pub enum OpRequest {
         request_id: RequestId,
         action: InterceptAction,
     },
+    ResolveAllIntercepts {
+        project_id: ProjectId,
+        drop: bool,
+    },
     ListScope {
         project_id: ProjectId,
     },
@@ -204,6 +208,11 @@ pub enum OpOutcome {
         project_id: ProjectId,
         request_id: RequestId,
         delivered: bool,
+    },
+    InterceptsResolved {
+        project_id: ProjectId,
+        dropped: bool,
+        count: usize,
     },
     Scope {
         project_id: ProjectId,
@@ -525,6 +534,16 @@ async fn handle_network(core: &SuiteCore, request: OpRequest) -> OpOutcome {
             },
             Err(error) => failed(&error),
         },
+        OpRequest::ResolveAllIntercepts { project_id, drop } => {
+            match core.resolve_all_intercepts(project_id, drop) {
+                Ok(count) => OpOutcome::InterceptsResolved {
+                    project_id,
+                    dropped: drop,
+                    count,
+                },
+                Err(error) => failed(&error),
+            }
+        }
         OpRequest::ListScope { project_id } => match core.list_scope(project_id).await {
             Ok((rules, allow_private_targets)) => OpOutcome::Scope {
                 project_id,

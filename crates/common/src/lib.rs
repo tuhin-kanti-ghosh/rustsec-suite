@@ -22,8 +22,8 @@ pub use ids::{
 };
 pub use intercept::{
     InterceptAction, InterceptConfig, InterceptDirection, InterceptEdit, InterceptPart,
-    InterceptStage, MAX_INTERCEPT_BODY, MAX_INTERCEPT_RULES, MIN_INTERCEPT_BODY, MatchReplaceRule,
-    PendingIntercept,
+    InterceptStage, MAX_INTERCEPT_BODY, MAX_INTERCEPT_HOLD_SECS, MAX_INTERCEPT_RULES,
+    MIN_INTERCEPT_BODY, MIN_INTERCEPT_HOLD_SECS, MatchReplaceRule, PendingIntercept,
 };
 pub use project::{
     MAX_DESCRIPTION_CHARS, MAX_NAME_CHARS, NameError, NewProject, ProjectSummary,

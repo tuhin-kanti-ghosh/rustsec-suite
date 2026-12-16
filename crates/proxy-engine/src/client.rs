@@ -14,8 +14,8 @@ use crate::{
     body::{BodyCapture, relay_body},
     forward::{build_exchange, connect_failure_parts, resolve_and_connect},
     http::{
-        BodyFraming, HttpError, MAX_HEAD_BYTES, is_token, parse_request, parse_response, read_head,
-        serialize_request_head,
+        BodyFraming, ConnectionMode, HttpError, MAX_HEAD_BYTES, is_token, parse_request,
+        parse_response, read_head, serialize_request_head,
     },
 };
 
@@ -120,6 +120,7 @@ pub async fn send_direct(
         &absolute,
         HttpVersion::Http11,
         &sent_headers,
+        ConnectionMode::Close,
     );
     parse_request(&validation_head).map_err(|error| format!("invalid request: {error}"))?;
 
@@ -128,6 +129,7 @@ pub async fn send_direct(
         &request.origin_form,
         HttpVersion::Http11,
         &sent_headers,
+        ConnectionMode::Close,
     );
 
     let make_request = |body: BodyRef| CapturedRequest {

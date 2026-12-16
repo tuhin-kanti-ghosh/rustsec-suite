@@ -4,8 +4,8 @@
 use egui::RichText;
 use rustsec_common::{
     InterceptAction, InterceptDirection, InterceptEdit, InterceptPart, InterceptStage,
-    MAX_INTERCEPT_BODY, MAX_INTERCEPT_RULES, MIN_INTERCEPT_BODY, MatchReplaceRule,
-    PendingIntercept,
+    MAX_INTERCEPT_BODY, MAX_INTERCEPT_HOLD_SECS, MAX_INTERCEPT_RULES, MIN_INTERCEPT_BODY,
+    MIN_INTERCEPT_HOLD_SECS, MatchReplaceRule, PendingIntercept,
 };
 use rustsec_core::OpRequest;
 
@@ -114,9 +114,18 @@ impl SuiteApp {
                         .suffix(" B"),
                 );
             });
+            ui.horizontal(|ui| {
+                ui.label("Hold timeout");
+                ui.add(
+                    egui::DragValue::new(&mut self.config.proxy.intercept.hold_timeout_secs)
+                        .range(MIN_INTERCEPT_HOLD_SECS..=MAX_INTERCEPT_HOLD_SECS)
+                        .speed(1)
+                        .suffix(" s"),
+                );
+            });
             widgets::mono_muted(
                 ui,
-                "Chunked bodies and bodies above the limit are forwarded without pausing. WebSocket traffic is not intercepted.",
+                "A paused message is forwarded unchanged when the hold timeout expires. Chunked bodies are paused while they fit the body limit; close-delimited and oversized bodies pass through without pausing. WebSocket traffic is not intercepted.",
             );
             if let Some(error) = self.intercept.error.clone() {
                 ui.label(RichText::new(error).small().color(theme::ERROR));
@@ -231,6 +240,24 @@ impl SuiteApp {
                         self.submit(OpRequest::ListIntercepts { project_id });
                     }
                     widgets::mono_muted(ui, format!("{} waiting", self.intercept.pending.len()));
+                    let any = !self.intercept.pending.is_empty();
+                    if ui.add_enabled(any, egui::Button::new("Drop all")).clicked() {
+                        self.intercept.error = None;
+                        self.submit(OpRequest::ResolveAllIntercepts {
+                            project_id,
+                            drop: true,
+                        });
+                    }
+                    if ui
+                        .add_enabled(any, egui::Button::new("Forward all"))
+                        .clicked()
+                    {
+                        self.intercept.error = None;
+                        self.submit(OpRequest::ResolveAllIntercepts {
+                            project_id,
+                            drop: false,
+                        });
+                    }
                 });
             });
             ui.add_space(6.0);

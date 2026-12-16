@@ -4,6 +4,35 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses semantic
 versioning.
 
+## [Unreleased]
+
+### Added
+
+- Interception hold timeout (`proxy.intercept.hold_timeout_secs`, default 120 s,
+  range 5-3600): a paused message left untouched is forwarded unchanged, with an
+  `InterceptExpired` event before `InterceptResolved`.
+- Intercept screen: **Forward all** and **Drop all** buttons resolve every pending
+  message in one action, and a hold timeout control edits the live setting.
+- Chunked request and response body interception within the configured body
+  limit: chunked bodies are decoded for editing and body rules, then forwarded
+  with recomputed `Content-Length` (trailers dropped). Oversized chunked streams
+  fall back to streaming with a warning instead of pausing.
+- HTTP/1.1 keep-alive: client connections are reused across sequential (and
+  pipelined) plaintext requests and across intercepted HTTPS tunnel requests.
+  `Connection` headers are normalized per hop, response framing boundaries are
+  respected, and HTTP/1.0, `Connection: close`, close-delimited responses, and
+  origin-close responses terminate the client connection. Intercepted HTTPS
+  tunnels reuse the upstream TLS connection and send TLS `close_notify` on
+  shutdown.
+
+### Fixed
+
+- Chunked relay now reads directly from the buffered reader instead of wrapping
+  it, removing read-ahead buffering that would corrupt subsequent exchanges on a
+  persistent connection.
+- Close-delimited responses skipped by interception or a body rule now emit a
+  warning instead of falling through silently.
+
 ## [0.9.2] - 2026-12-14
 
 ### Added

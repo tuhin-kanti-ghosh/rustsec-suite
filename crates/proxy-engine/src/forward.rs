@@ -7,21 +7,25 @@ use std::{
 use chrono::{DateTime, Utc};
 use rustsec_common::{
     BodyRef, CapturedExchange, CapturedRequest, CapturedResponse, ExchangeTiming, HeaderField,
-    InterceptAction, InterceptConfig, InterceptDirection, InterceptPart, InterceptStage,
-    PendingIntercept, ScopeBlock, ScopePolicy, ScopeStatus, TrafficSource,
+    HttpVersion, InterceptAction, InterceptConfig, InterceptDirection, InterceptPart,
+    InterceptStage, PendingIntercept, ScopeBlock, ScopePolicy, ScopeStatus, TrafficSource,
 };
 use tokio::{
-    io::{AsyncWriteExt, BufReader},
+    io::{AsyncBufRead, AsyncRead, AsyncWriteExt, BufReader},
     net::{TcpStream, lookup_host},
     sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch},
 };
 
 use crate::{
-    body::{BodyCapture, read_fixed_body, relay_body},
+    body::{
+        BodyCapture, ChunkedRead, read_chunked_bounded, read_fixed_body, relay_body,
+        relay_chunked_overflow,
+    },
     http::{
-        BodyFraming, HttpError, MAX_HEAD_BYTES, ParsedRequest, extract_partial_request,
-        parse_request, parse_response, read_head, serialize_request_head, serialize_response_head,
-        serialize_websocket_request_head, serialize_websocket_response_head,
+        BodyFraming, ConnectionMode, HttpError, MAX_HEAD_BYTES, ParsedRequest,
+        connection_has_token, extract_partial_request, parse_request, parse_response, read_head,
+        serialize_request_head, serialize_response_head, serialize_websocket_request_head,
+        serialize_websocket_response_head,
     },
     intercept::{
         InterceptControl, apply_body_rules, apply_header_rules, normalize_request_edit,
@@ -85,13 +89,57 @@ fn generated_response(status: u16, detail: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-fn fixed_body_len(framing: &BodyFraming, limit: u64) -> Option<u64> {
+enum BufferedBody {
+    Complete(Vec<u8>),
+    Overflow {
+        decoded: Vec<u8>,
+        pending_line: Vec<u8>,
+    },
+    TooLarge,
+    Unsupported,
+}
+
+async fn read_interceptable_body<R>(
+    reader: &mut R,
+    framing: &BodyFraming,
+    limit: u64,
+    idle: Option<Duration>,
+) -> std::io::Result<BufferedBody>
+where
+    R: AsyncRead + AsyncBufRead + Unpin,
+{
     match framing {
-        BodyFraming::None => Some(0),
-        BodyFraming::ContentLength(len) if *len <= limit => Some(*len),
-        _ => None,
+        BodyFraming::None => Ok(BufferedBody::Complete(Vec::new())),
+        BodyFraming::ContentLength(len) if *len <= limit => {
+            let body = read_fixed_body(reader, *len, idle).await?;
+            Ok(BufferedBody::Complete(body))
+        }
+        BodyFraming::ContentLength(_) => Ok(BufferedBody::TooLarge),
+        BodyFraming::Chunked => match read_chunked_bounded(reader, limit, idle).await? {
+            ChunkedRead::Complete(body) => Ok(BufferedBody::Complete(body)),
+            ChunkedRead::Overflow {
+                decoded,
+                pending_line,
+            } => Ok(BufferedBody::Overflow {
+                decoded,
+                pending_line,
+            }),
+        },
+        BodyFraming::CloseDelimited => Ok(BufferedBody::Unsupported),
     }
 }
+
+fn warn_unbuffered(shared: &Shared, label: &str, intercept: bool, rules: bool, reason: &str) {
+    if intercept {
+        warn(shared, &format!("{label} not paused: {reason}"));
+    }
+    if rules {
+        warn(shared, &format!("{label} body rewrite skipped: {reason}"));
+    }
+}
+
+const OVERSIZED_BODY: &str = "its body is larger than the interception limit";
+const CLOSE_DELIMITED_BODY: &str = "close-delimited framing cannot be intercepted";
 
 fn set_content_length(mut headers: Vec<HeaderField>, body_len: usize) -> Vec<HeaderField> {
     headers.retain(|header| {
@@ -288,17 +336,75 @@ pub(crate) async fn handle_connection(
         return;
     }
 
-    exchange_after_head(
+    serve_plain_requests(
         &shared,
         &mut cancel,
         client_r,
         client_w,
         raw_head,
-        &parsed,
+        parsed,
         started_at,
         started,
     )
     .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn serve_plain_requests<CR, CW>(
+    shared: &Shared,
+    cancel: &mut watch::Receiver<bool>,
+    mut client_r: BufReader<CR>,
+    mut client_w: CW,
+    mut raw_head: Vec<u8>,
+    mut parsed: ParsedRequest,
+    mut started_at: DateTime<Utc>,
+    mut started: Instant,
+) where
+    CR: tokio::io::AsyncRead + Unpin,
+    CW: tokio::io::AsyncWrite + Unpin,
+{
+    loop {
+        let keep_alive = exchange_after_head(
+            shared,
+            cancel,
+            &mut client_r,
+            &mut client_w,
+            raw_head,
+            &parsed,
+            started_at,
+            started,
+        )
+        .await;
+        if !keep_alive {
+            return;
+        }
+        started_at = Utc::now();
+        started = Instant::now();
+        let Some((next_raw, next_parsed)) = read_and_parse_head(
+            shared,
+            cancel,
+            &mut client_r,
+            &mut client_w,
+            started_at,
+            started,
+        )
+        .await
+        else {
+            return;
+        };
+        if next_parsed.is_connect {
+            shared.counters.rejected_inc();
+            let _ = client_w
+                .write_all(&generated_response(
+                    400,
+                    "CONNECT must start a new connection",
+                ))
+                .await;
+            return;
+        }
+        raw_head = next_raw;
+        parsed = next_parsed;
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -333,8 +439,7 @@ where
                     return None;
                 }
                 Err(_) => {
-                    shared.counters.error_inc();
-                    tracing::warn!("client head read timed out");
+                    tracing::debug!("client head read timed out");
                     return None;
                 }
             },
@@ -777,77 +882,149 @@ async fn intercept_connect(
     let (client_read, mut client_write) = tokio::io::split(client_tls);
     let (up_read, up_write) = tokio::io::split(upstream_tls);
     let mut decrypted_r = BufReader::new(client_read);
-    let Some((raw2, parsed2)) = read_and_parse_head(
-        shared,
-        cancel,
-        &mut decrypted_r,
-        &mut client_write,
-        started_at,
-        started,
-    )
-    .await
-    else {
-        return;
-    };
+    let mut up_r = BufReader::new(up_read);
+    let mut up_write = up_write;
 
-    // Origin-form inner requests carry no authority port; the CONNECT port
-    // governs. Absolute-form inner requests must match host and port.
-    let inner_authority_matches = if parsed2.raw_target.starts_with('/') {
-        parsed2.host == parsed.host
-    } else {
-        parsed2.host == parsed.host && parsed2.port == parsed.port
-    };
-    if parsed2.is_connect || !inner_authority_matches {
-        shared.counters.error_inc();
-        let exchange = build_exchange(
-            rustsec_common::RequestId::generate(),
+    let tunnel = async {
+        let mut started_at = started_at;
+        let mut started = started;
+        let mut connect_timing = Some(connect_elapsed);
+        let Some((mut raw2, mut parsed2)) = read_and_parse_head(
+            shared,
+            cancel,
+            &mut decrypted_r,
+            &mut client_write,
             started_at,
             started,
-            ScopeStatus::Unknown,
-            &parsed2.scheme,
-            &parsed2.host,
-            parsed2.port,
-            CapturedRequest {
-                raw_head: raw2,
-                method: parsed2.method.clone(),
-                target: parsed2.origin_form.clone(),
-                version: parsed2.version,
-                headers: parsed2.headers.clone(),
-                body: empty_body(),
-            },
-            None,
-            Some(connect_elapsed),
-            None,
-            0,
-            0,
-            Some("inner request does not match CONNECT authority".into()),
-        );
-        enqueue(shared, exchange, None).await;
-        let _ = client_write
-            .write_all(&generated_response(
-                400,
-                "inner request does not match CONNECT authority",
-            ))
-            .await;
-        return;
-    }
+        )
+        .await
+        else {
+            return;
+        };
 
-    let up_r = BufReader::new(up_read);
-    forward_connected(
-        shared,
-        cancel,
-        decrypted_r,
-        client_write,
-        up_r,
-        up_write,
-        raw2,
-        &parsed2,
-        "https",
+        if parsed2.is_connect || !inner_request_matches(parsed, &parsed2) {
+            reject_inner_mismatch(
+                shared,
+                &mut client_write,
+                raw2,
+                &parsed2,
+                started_at,
+                started,
+                connect_timing,
+            )
+            .await;
+            return;
+        }
+
+        loop {
+            let keep_alive = forward_connected(
+                shared,
+                cancel,
+                &mut decrypted_r,
+                &mut client_write,
+                &mut up_r,
+                &mut up_write,
+                raw2,
+                &parsed2,
+                "https",
+                started_at,
+                started,
+                connect_timing,
+                true,
+            )
+            .await;
+            if !keep_alive {
+                return;
+            }
+            started_at = Utc::now();
+            started = Instant::now();
+            connect_timing = None;
+            let Some((next_raw, next_parsed)) = read_and_parse_head(
+                shared,
+                cancel,
+                &mut decrypted_r,
+                &mut client_write,
+                started_at,
+                started,
+            )
+            .await
+            else {
+                return;
+            };
+            if next_parsed.is_connect || !inner_request_matches(parsed, &next_parsed) {
+                reject_inner_mismatch(
+                    shared,
+                    &mut client_write,
+                    next_raw,
+                    &next_parsed,
+                    started_at,
+                    started,
+                    connect_timing,
+                )
+                .await;
+                return;
+            }
+            raw2 = next_raw;
+            parsed2 = next_parsed;
+        }
+    };
+    tunnel.await;
+    let _ = client_write.shutdown().await;
+}
+
+/// Origin-form inner requests carry no authority port; the CONNECT port
+/// governs. Absolute-form inner requests must match host and port.
+fn inner_request_matches(connected: &ParsedRequest, inner: &ParsedRequest) -> bool {
+    if inner.raw_target.starts_with('/') {
+        inner.host == connected.host
+    } else {
+        inner.host == connected.host && inner.port == connected.port
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn reject_inner_mismatch<W>(
+    shared: &Shared,
+    client_w: &mut W,
+    raw_head: Vec<u8>,
+    inner: &ParsedRequest,
+    started_at: DateTime<Utc>,
+    started: Instant,
+    connect_elapsed: Option<Duration>,
+) where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    shared.counters.error_inc();
+    let exchange = build_exchange(
+        rustsec_common::RequestId::generate(),
         started_at,
         started,
+        ScopeStatus::Unknown,
+        &inner.scheme,
+        &inner.host,
+        inner.port,
+        CapturedRequest {
+            raw_head,
+            method: inner.method.clone(),
+            target: inner.origin_form.clone(),
+            version: inner.version,
+            headers: inner.headers.clone(),
+            body: empty_body(),
+        },
+        None,
         connect_elapsed,
-    )
-    .await;
+        None,
+        0,
+        0,
+        Some("inner request does not match CONNECT authority".into()),
+    );
+    enqueue(shared, exchange, None).await;
+    let _ = client_w
+        .write_all(&generated_response(
+            400,
+            "inner request does not match CONNECT authority",
+        ))
+        .await;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -948,16 +1125,16 @@ where
 async fn forward_websocket<CR, CW, UR, UW>(
     shared: &Shared,
     cancel: &mut watch::Receiver<bool>,
-    mut client_r: BufReader<CR>,
-    mut client_w: CW,
-    mut up_r: BufReader<UR>,
-    mut up_w: UW,
+    client_r: &mut BufReader<CR>,
+    client_w: &mut CW,
+    up_r: &mut BufReader<UR>,
+    up_w: &mut UW,
     raw_head: Vec<u8>,
     parsed: &ParsedRequest,
     scheme: &str,
     started_at: DateTime<Utc>,
     started: Instant,
-    connect_elapsed: Duration,
+    connect_elapsed: Option<Duration>,
 ) where
     CR: tokio::io::AsyncRead + Unpin,
     CW: tokio::io::AsyncWrite + Unpin,
@@ -993,7 +1170,7 @@ async fn forward_websocket<CR, CW, UR, UW>(
             parsed.port,
             captured_request,
             None,
-            Some(connect_elapsed),
+            connect_elapsed,
             None,
             0,
             0,
@@ -1008,7 +1185,7 @@ async fn forward_websocket<CR, CW, UR, UW>(
     let ttfb_start = Instant::now();
     let (resp_raw, parsed_resp) = loop {
         let read =
-            tokio::time::timeout(request_timeout, read_head(&mut up_r, MAX_HEAD_BYTES)).await;
+            tokio::time::timeout(request_timeout, read_head(&mut *up_r, MAX_HEAD_BYTES)).await;
         let raw = match read {
             Ok(Ok(raw)) => raw,
             Ok(Err(HttpError::TooLarge(raw) | HttpError::Incomplete(raw))) => {
@@ -1030,7 +1207,7 @@ async fn forward_websocket<CR, CW, UR, UW>(
                     parsed.port,
                     captured_request,
                     Some(partial),
-                    Some(connect_elapsed),
+                    connect_elapsed,
                     None,
                     0,
                     0,
@@ -1054,7 +1231,7 @@ async fn forward_websocket<CR, CW, UR, UW>(
                     parsed.port,
                     captured_request,
                     None,
-                    Some(connect_elapsed),
+                    connect_elapsed,
                     None,
                     0,
                     0,
@@ -1075,7 +1252,7 @@ async fn forward_websocket<CR, CW, UR, UW>(
                     parsed.port,
                     captured_request,
                     None,
-                    Some(connect_elapsed),
+                    connect_elapsed,
                     None,
                     0,
                     0,
@@ -1111,7 +1288,7 @@ async fn forward_websocket<CR, CW, UR, UW>(
                     parsed.port,
                     captured_request,
                     Some(partial),
-                    Some(connect_elapsed),
+                    connect_elapsed,
                     None,
                     0,
                     0,
@@ -1133,6 +1310,7 @@ async fn forward_websocket<CR, CW, UR, UW>(
             parsed_resp.status,
             parsed_resp.version,
             &parsed_resp.headers,
+            ConnectionMode::Close,
         );
         if client_w.write_all(&response_head).await.is_err() {
             shared.counters.error_inc();
@@ -1141,8 +1319,8 @@ async fn forward_websocket<CR, CW, UR, UW>(
         let mut resp_capture = BodyCapture::new(shared.settings.capture_limit);
         let mut error: Option<String> = None;
         match relay_body(
-            &mut up_r,
-            &mut client_w,
+            &mut *up_r,
+            &mut *client_w,
             &parsed_resp.framing,
             &mut resp_capture,
             Some(request_timeout),
@@ -1172,7 +1350,7 @@ async fn forward_websocket<CR, CW, UR, UW>(
             parsed.port,
             captured_request,
             Some(response),
-            Some(connect_elapsed),
+            connect_elapsed,
             Some(ttfb),
             0,
             0,
@@ -1206,7 +1384,7 @@ async fn forward_websocket<CR, CW, UR, UW>(
             headers: parsed_resp.headers,
             body: empty_body(),
         }),
-        Some(connect_elapsed),
+        connect_elapsed,
         Some(ttfb),
         0,
         0,
@@ -1219,16 +1397,16 @@ async fn forward_websocket<CR, CW, UR, UW>(
     }
 
     let up_fut = relay_frames(
-        &mut client_r,
-        &mut up_w,
+        client_r,
+        up_w,
         rustsec_common::WsDirection::Client,
         &shared.store,
         exchange_id,
         &shared.counters,
     );
     let down_fut = relay_frames(
-        &mut up_r,
-        &mut client_w,
+        up_r,
+        client_w,
         rustsec_common::WsDirection::Server,
         &shared.store,
         exchange_id,
@@ -1414,13 +1592,14 @@ pub(crate) fn connect_failure_parts(failure: &ConnectFailure) -> (u16, String, S
 async fn exchange_after_head<CR, CW>(
     shared: &Shared,
     cancel: &mut watch::Receiver<bool>,
-    client_r: BufReader<CR>,
-    mut client_w: CW,
+    client_r: &mut BufReader<CR>,
+    client_w: &mut CW,
     raw_head: Vec<u8>,
     parsed: &ParsedRequest,
     started_at: DateTime<Utc>,
     started: Instant,
-) where
+) -> bool
+where
     CR: tokio::io::AsyncRead + Unpin,
     CW: tokio::io::AsyncWrite + Unpin,
 {
@@ -1437,7 +1616,7 @@ async fn exchange_after_head<CR, CW>(
         let _ = client_w
             .write_all(&generated_response(403, "out of scope"))
             .await;
-        return;
+        return false;
     }
 
     let (upstream, connect_elapsed) = match resolve_and_connect(
@@ -1483,27 +1662,28 @@ async fn exchange_after_head<CR, CW>(
             let _ = client_w
                 .write_all(&generated_response(status, &detail))
                 .await;
-            return;
+            return false;
         }
     };
 
-    let (up_read_half, up_w) = tokio::io::split(upstream);
-    let up_r = BufReader::new(up_read_half);
+    let (up_read_half, mut up_w) = tokio::io::split(upstream);
+    let mut up_r = BufReader::new(up_read_half);
     forward_connected(
         shared,
         cancel,
         client_r,
         client_w,
-        up_r,
-        up_w,
+        &mut up_r,
+        &mut up_w,
         raw_head,
         parsed,
         &parsed.scheme,
         started_at,
         started,
-        connect_elapsed,
+        Some(connect_elapsed),
+        false,
     )
-    .await;
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1511,17 +1691,19 @@ async fn exchange_after_head<CR, CW>(
 async fn forward_connected<CR, CW, UR, UW>(
     shared: &Shared,
     cancel: &mut watch::Receiver<bool>,
-    mut client_r: BufReader<CR>,
-    mut client_w: CW,
-    mut up_r: BufReader<UR>,
-    mut up_w: UW,
+    client_r: &mut BufReader<CR>,
+    client_w: &mut CW,
+    up_r: &mut BufReader<UR>,
+    up_w: &mut UW,
     raw_head: Vec<u8>,
     parsed: &ParsedRequest,
     scheme: &str,
     started_at: DateTime<Utc>,
     started: Instant,
-    connect_elapsed: Duration,
-) where
+    connect_elapsed: Option<Duration>,
+    upstream_keep_alive: bool,
+) -> bool
+where
     CR: tokio::io::AsyncRead + Unpin,
     CW: tokio::io::AsyncWrite + Unpin,
     UR: tokio::io::AsyncRead + Unpin,
@@ -1546,12 +1728,19 @@ async fn forward_connected<CR, CW, UR, UW>(
             connect_elapsed,
         )
         .await;
-        return;
+        return false;
     }
 
     let exchange_id = rustsec_common::RequestId::generate();
     let config = shared.intercept.settings();
     let request_timeout = shared.settings.request_timeout;
+    let client_request_keep_alive =
+        parsed.version == HttpVersion::Http11 && !connection_has_token(&parsed.headers, "close");
+    let upstream_connection = if upstream_keep_alive {
+        ConnectionMode::KeepAlive
+    } else {
+        ConnectionMode::Close
+    };
     let mut req_capture = BodyCapture::new(shared.settings.capture_limit);
     let mut resp_capture = BodyCapture::new(shared.settings.capture_limit);
     let mut bytes_sent = 0u64;
@@ -1581,7 +1770,7 @@ async fn forward_connected<CR, CW, UR, UW>(
                 parsed.port,
                 captured_request.clone(),
                 $response,
-                Some(connect_elapsed),
+                connect_elapsed,
                 $ttfb,
                 bytes_sent,
                 bytes_received,
@@ -1601,7 +1790,7 @@ async fn forward_connected<CR, CW, UR, UW>(
         () = wait_cancel(cancel) => {
             let exchange = finish!(None, Some(STOPPED_ERROR.to_owned()), None);
             enqueue(shared, exchange, None).await;
-            return;
+            return false;
         }
         acquired = shared.capture_sem.clone().acquire_owned() => {
             if let Ok(permit) = acquired {
@@ -1609,41 +1798,32 @@ async fn forward_connected<CR, CW, UR, UW>(
             } else {
                 let exchange = finish!(None, Some(STOPPED_ERROR.to_owned()), None);
                 enqueue(shared, exchange, None).await;
-                return;
+                return false;
             }
         }
     };
 
-    let request_length = fixed_body_len(&parsed.framing, config.max_body_bytes);
-    let request_intercept = config.requests && request_length.is_some();
+    let request_intercept = config.requests;
     let request_body_rules = body_rules_enabled(&config, InterceptDirection::Request);
-    let buffer_request = request_length.is_some() && (request_intercept || request_body_rules);
-    if config.requests && request_length.is_none() {
-        warn(
-            shared,
-            "request not paused: its body is chunked or larger than the interception limit",
+    let mut request_body: Option<Vec<u8>> = None;
+    let mut request_overflow: Option<(Vec<u8>, Vec<u8>)> = None;
+    if request_intercept || request_body_rules {
+        let read = read_interceptable_body(
+            client_r,
+            &parsed.framing,
+            config.max_body_bytes,
+            Some(request_timeout),
         );
-    }
-    if request_body_rules && request_length.is_none() {
-        warn(
-            shared,
-            "request body rewrite skipped: its body is chunked or larger than the interception limit",
-        );
-    }
-
-    if buffer_request {
-        let length = request_length.unwrap_or(0);
-        let read = read_fixed_body(&mut client_r, length, Some(request_timeout));
         tokio::pin!(read);
-        let mut body = tokio::select! {
+        let buffered = tokio::select! {
             biased;
             () = wait_cancel(cancel) => {
                 let exchange = finish!(None, Some(STOPPED_ERROR.to_owned()), None);
                 enqueue(shared, exchange, Some(permit)).await;
-                return;
+                return false;
             }
             result = &mut read => match result {
-                Ok(body) => body,
+                Ok(buffered) => buffered,
                 Err(error) => {
                     shared.counters.error_inc();
                     let timed_out = error.kind() == std::io::ErrorKind::TimedOut;
@@ -1654,11 +1834,38 @@ async fn forward_connected<CR, CW, UR, UW>(
                             .write_all(&generated_response(504, "request timed out"))
                             .await;
                     }
-                    return;
+                    return false;
                 }
             },
         };
+        match buffered {
+            BufferedBody::Complete(body) => request_body = Some(body),
+            BufferedBody::Overflow {
+                decoded,
+                pending_line,
+            } => {
+                warn_unbuffered(
+                    shared,
+                    "request",
+                    request_intercept,
+                    request_body_rules,
+                    OVERSIZED_BODY,
+                );
+                request_overflow = Some((decoded, pending_line));
+            }
+            BufferedBody::TooLarge | BufferedBody::Unsupported => {
+                warn_unbuffered(
+                    shared,
+                    "request",
+                    request_intercept,
+                    request_body_rules,
+                    OVERSIZED_BODY,
+                );
+            }
+        }
+    }
 
+    if let Some(mut body) = request_body {
         if request_body_rules
             && apply_body_rules(&mut body, InterceptDirection::Request, &config).is_err()
         {
@@ -1701,7 +1908,7 @@ async fn forward_connected<CR, CW, UR, UW>(
                             let _ = client_w
                                 .write_all(&generated_response(502, "invalid interception edit"))
                                 .await;
-                            return;
+                            return false;
                         }
                     }
                 }
@@ -1713,12 +1920,12 @@ async fn forward_connected<CR, CW, UR, UW>(
                     let _ = client_w
                         .write_all(&generated_response(403, "request dropped by operator"))
                         .await;
-                    return;
+                    return false;
                 }
                 None => {
                     let exchange = finish!(None, Some(STOPPED_ERROR.to_owned()), None);
                     enqueue(shared, exchange, Some(permit)).await;
-                    return;
+                    return false;
                 }
             }
         }
@@ -1730,6 +1937,7 @@ async fn forward_connected<CR, CW, UR, UW>(
             &captured_request.target,
             parsed.version,
             &request_headers,
+            upstream_connection,
         );
         captured_request.raw_head = head.clone();
         if up_w.write_all(&head).await.is_err() {
@@ -1743,7 +1951,7 @@ async fn forward_connected<CR, CW, UR, UW>(
             let _ = client_w
                 .write_all(&generated_response(502, "connect failed: upstream closed"))
                 .await;
-            return;
+            return false;
         }
         if up_w.write_all(&body).await.is_err() {
             shared.counters.error_inc();
@@ -1756,7 +1964,7 @@ async fn forward_connected<CR, CW, UR, UW>(
             let _ = client_w
                 .write_all(&generated_response(502, "connect failed: upstream closed"))
                 .await;
-            return;
+            return false;
         }
         let _ = up_w.flush().await;
         req_capture.push(&body);
@@ -1768,6 +1976,7 @@ async fn forward_connected<CR, CW, UR, UW>(
             &parsed.origin_form,
             parsed.version,
             &request_headers,
+            upstream_connection,
         );
         captured_request.headers = request_headers;
         if up_w.write_all(&request_head).await.is_err() {
@@ -1781,18 +1990,36 @@ async fn forward_connected<CR, CW, UR, UW>(
             let _ = client_w
                 .write_all(&generated_response(502, "connect failed: upstream closed"))
                 .await;
-            return;
+            return false;
         }
 
         // Relay the request body.
         let outcome = {
-            let relay_req = relay_body(
-                &mut client_r,
-                &mut up_w,
-                &parsed.framing,
-                &mut req_capture,
-                Some(request_timeout),
-            );
+            let relay_req = async {
+                match request_overflow.as_ref() {
+                    Some((decoded, pending_line)) => {
+                        relay_chunked_overflow(
+                            client_r,
+                            up_w,
+                            decoded,
+                            pending_line,
+                            &mut req_capture,
+                            Some(request_timeout),
+                        )
+                        .await
+                    }
+                    None => {
+                        relay_body(
+                            client_r,
+                            up_w,
+                            &parsed.framing,
+                            &mut req_capture,
+                            Some(request_timeout),
+                        )
+                        .await
+                    }
+                }
+            };
             tokio::pin!(relay_req);
             tokio::select! {
                 biased;
@@ -1804,7 +2031,7 @@ async fn forward_connected<CR, CW, UR, UW>(
             RelayOutcome::Cancelled => {
                 let exchange = finish!(None, Some(STOPPED_ERROR.to_owned()), None);
                 enqueue(shared, exchange, Some(permit)).await;
-                return;
+                return false;
             }
             RelayOutcome::Done(Ok(n)) => bytes_sent = n,
             RelayOutcome::Done(Err(error)) => {
@@ -1817,7 +2044,7 @@ async fn forward_connected<CR, CW, UR, UW>(
                         .write_all(&generated_response(504, "request timed out"))
                         .await;
                 }
-                return;
+                return false;
             }
         }
         shared.counters.add_bytes_up(bytes_sent);
@@ -1826,13 +2053,13 @@ async fn forward_connected<CR, CW, UR, UW>(
     // Read the response head, skipping interim 1xx.
     let ttfb_start = Instant::now();
     let (resp_raw, parsed_resp) = loop {
-        let read = tokio::time::timeout(request_timeout, read_head(&mut up_r, MAX_HEAD_BYTES));
+        let read = tokio::time::timeout(request_timeout, read_head(up_r, MAX_HEAD_BYTES));
         let raw_result = tokio::select! {
             biased;
             () = wait_cancel(cancel) => {
                 let exchange = finish!(None, Some(STOPPED_ERROR.to_owned()), None);
                 enqueue(shared, exchange, Some(permit)).await;
-                return;
+                return false;
             }
             result = read => result,
         };
@@ -1856,7 +2083,7 @@ async fn forward_connected<CR, CW, UR, UW>(
                 let _ = client_w
                     .write_all(&generated_response(502, "malformed upstream response"))
                     .await;
-                return;
+                return false;
             }
             Ok(Err(_)) => {
                 shared.counters.error_inc();
@@ -1866,7 +2093,7 @@ async fn forward_connected<CR, CW, UR, UW>(
                 let _ = client_w
                     .write_all(&generated_response(502, "upstream response read failed"))
                     .await;
-                return;
+                return false;
             }
             Err(_) => {
                 shared.counters.error_inc();
@@ -1879,7 +2106,7 @@ async fn forward_connected<CR, CW, UR, UW>(
                 let _ = client_w
                     .write_all(&generated_response(504, "upstream timeout"))
                     .await;
-                return;
+                return false;
             }
         };
         match parse_response(&raw, &parsed.method, parsed.websocket_upgrade) {
@@ -1904,56 +2131,44 @@ async fn forward_connected<CR, CW, UR, UW>(
                 let _ = client_w
                     .write_all(&generated_response(502, "malformed upstream response"))
                     .await;
-                return;
+                return false;
             }
         }
     };
     let ttfb = ttfb_start.elapsed();
 
+    let upstream_response_reusable = parsed_resp.status != 101
+        && parsed_resp.framing != BodyFraming::CloseDelimited
+        && !connection_has_token(&parsed_resp.headers, "close")
+        && (parsed_resp.version == HttpVersion::Http11
+            || connection_has_token(&parsed_resp.headers, "keep-alive"));
+    let can_keep_client = client_request_keep_alive
+        && parsed_resp.status != 101
+        && (!upstream_keep_alive || upstream_response_reusable);
+
     let mut response_headers = parsed_resp.headers.clone();
     apply_header_rules(&mut response_headers, InterceptDirection::Response, &config);
-    let response_length = fixed_body_len(&parsed_resp.framing, config.max_body_bytes);
-    let response_intercept = config.responses && response_length.is_some();
+    let response_intercept = config.responses;
     let response_body_rules = body_rules_enabled(&config, InterceptDirection::Response);
-    let buffer_response = response_length.is_some() && (response_intercept || response_body_rules);
-    if config.responses
-        && response_length.is_none()
-        && matches!(
-            parsed_resp.framing,
-            BodyFraming::Chunked | BodyFraming::ContentLength(_)
-        )
-    {
-        warn(
-            shared,
-            "response not paused: its body is chunked or larger than the interception limit",
+    let mut response_body: Option<Vec<u8>> = None;
+    let mut response_overflow: Option<(Vec<u8>, Vec<u8>)> = None;
+    if response_intercept || response_body_rules {
+        let read = read_interceptable_body(
+            up_r,
+            &parsed_resp.framing,
+            config.max_body_bytes,
+            Some(request_timeout),
         );
-    }
-    if response_body_rules
-        && response_length.is_none()
-        && matches!(
-            parsed_resp.framing,
-            BodyFraming::Chunked | BodyFraming::ContentLength(_)
-        )
-    {
-        warn(
-            shared,
-            "response body rewrite skipped: its body is chunked or larger than the interception limit",
-        );
-    }
-
-    if buffer_response {
-        let length = response_length.unwrap_or(0);
-        let read = read_fixed_body(&mut up_r, length, Some(request_timeout));
         tokio::pin!(read);
-        let mut body = tokio::select! {
+        let buffered = tokio::select! {
             biased;
             () = wait_cancel(cancel) => {
                 let exchange = finish!(None, Some(STOPPED_ERROR.to_owned()), None);
                 enqueue(shared, exchange, Some(permit)).await;
-                return;
+                return false;
             }
             result = &mut read => match result {
-                Ok(body) => body,
+                Ok(buffered) => buffered,
                 Err(error) => {
                     shared.counters.error_inc();
                     let exchange = finish!(
@@ -1965,11 +2180,47 @@ async fn forward_connected<CR, CW, UR, UW>(
                     let _ = client_w
                         .write_all(&generated_response(502, "response relay failed"))
                         .await;
-                    return;
+                    return false;
                 }
             },
         };
+        match buffered {
+            BufferedBody::Complete(body) => response_body = Some(body),
+            BufferedBody::Overflow {
+                decoded,
+                pending_line,
+            } => {
+                warn_unbuffered(
+                    shared,
+                    "response",
+                    response_intercept,
+                    response_body_rules,
+                    OVERSIZED_BODY,
+                );
+                response_overflow = Some((decoded, pending_line));
+            }
+            BufferedBody::TooLarge => {
+                warn_unbuffered(
+                    shared,
+                    "response",
+                    response_intercept,
+                    response_body_rules,
+                    OVERSIZED_BODY,
+                );
+            }
+            BufferedBody::Unsupported => {
+                warn_unbuffered(
+                    shared,
+                    "response",
+                    response_intercept,
+                    response_body_rules,
+                    CLOSE_DELIMITED_BODY,
+                );
+            }
+        }
+    }
 
+    if let Some(mut body) = response_body {
         if response_body_rules
             && apply_body_rules(&mut body, InterceptDirection::Response, &config).is_err()
         {
@@ -2012,7 +2263,7 @@ async fn forward_connected<CR, CW, UR, UW>(
                             let _ = client_w
                                 .write_all(&generated_response(502, "invalid interception edit"))
                                 .await;
-                            return;
+                            return false;
                         }
                     }
                 }
@@ -2031,18 +2282,29 @@ async fn forward_connected<CR, CW, UR, UW>(
                         Some(ttfb)
                     );
                     enqueue(shared, exchange, Some(permit)).await;
-                    return;
+                    return false;
                 }
                 None => {
                     let exchange = finish!(None, Some(STOPPED_ERROR.to_owned()), Some(ttfb));
                     enqueue(shared, exchange, Some(permit)).await;
-                    return;
+                    return false;
                 }
             }
         }
 
+        let keep_alive = can_keep_client;
+        let response_connection = if keep_alive {
+            ConnectionMode::KeepAlive
+        } else {
+            ConnectionMode::Close
+        };
         response_headers = set_content_length(response_headers, body.len());
-        let head = serialize_response_head(status, parsed_resp.version, &response_headers);
+        let head = serialize_response_head(
+            status,
+            parsed_resp.version,
+            &response_headers,
+            response_connection,
+        );
         if client_w.write_all(&head).await.is_err() {
             shared.counters.error_inc();
             let captured = CapturedResponse {
@@ -2058,7 +2320,7 @@ async fn forward_connected<CR, CW, UR, UW>(
                 Some(ttfb)
             );
             enqueue(shared, exchange, Some(permit)).await;
-            return;
+            return false;
         }
         if client_w.write_all(&body).await.is_err() {
             shared.counters.error_inc();
@@ -2076,7 +2338,7 @@ async fn forward_connected<CR, CW, UR, UW>(
                 Some(ttfb)
             );
             enqueue(shared, exchange, Some(permit)).await;
-            return;
+            return false;
         }
         let _ = client_w.flush().await;
         resp_capture.push(&body);
@@ -2091,11 +2353,21 @@ async fn forward_connected<CR, CW, UR, UW>(
         };
         let exchange = finish!(Some(captured_response), None, Some(ttfb));
         enqueue(shared, exchange, Some(permit)).await;
-        return;
+        return keep_alive;
     }
 
-    let response_head =
-        serialize_response_head(parsed_resp.status, parsed_resp.version, &response_headers);
+    let keep_alive = can_keep_client && parsed_resp.framing != BodyFraming::CloseDelimited;
+    let response_connection = if keep_alive {
+        ConnectionMode::KeepAlive
+    } else {
+        ConnectionMode::Close
+    };
+    let response_head = serialize_response_head(
+        parsed_resp.status,
+        parsed_resp.version,
+        &response_headers,
+        response_connection,
+    );
     if client_w.write_all(&response_head).await.is_err() {
         shared.counters.error_inc();
         let captured = CapturedResponse {
@@ -2111,18 +2383,36 @@ async fn forward_connected<CR, CW, UR, UW>(
             Some(ttfb)
         );
         enqueue(shared, exchange, Some(permit)).await;
-        return;
+        return false;
     }
 
     let mut relay_error: Option<String> = None;
     {
-        let relay_resp = relay_body(
-            &mut up_r,
-            &mut client_w,
-            &parsed_resp.framing,
-            &mut resp_capture,
-            Some(request_timeout),
-        );
+        let relay_resp = async {
+            match response_overflow.as_ref() {
+                Some((decoded, pending_line)) => {
+                    relay_chunked_overflow(
+                        up_r,
+                        &mut *client_w,
+                        decoded,
+                        pending_line,
+                        &mut resp_capture,
+                        Some(request_timeout),
+                    )
+                    .await
+                }
+                None => {
+                    relay_body(
+                        up_r,
+                        &mut *client_w,
+                        &parsed_resp.framing,
+                        &mut resp_capture,
+                        Some(request_timeout),
+                    )
+                    .await
+                }
+            }
+        };
         tokio::pin!(relay_resp);
         tokio::select! {
             biased;
@@ -2146,8 +2436,10 @@ async fn forward_connected<CR, CW, UR, UW>(
         headers: response_headers,
         body: resp_capture.finish(),
     };
+    let keep_alive = keep_alive && relay_error.is_none();
     let exchange = finish!(Some(captured_response), relay_error, Some(ttfb));
     enqueue(shared, exchange, Some(permit)).await;
+    keep_alive
 }
 #[cfg(test)]
 mod tests {

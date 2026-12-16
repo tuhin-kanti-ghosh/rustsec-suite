@@ -208,10 +208,22 @@ run inside a Tokio runtime), with fuel metering, a 64 MiB store limit, and a
 errors abort the send. Plugin files live under `<project>/plugins/`
 (migration `0008`).
 
-Remaining roadmap (designed-for but not implemented): breakpoints/interceptor
-for live proxy traffic, auth profiles, report templates, client keep-alive,
-and large-body file spill. These are documented here so the boundary is
-explicit rather than implied.
+Phase 10 notes: live interception pauses requests and/or responses with a
+hold timeout and unmodified auto-forward, bounded body buffering (fixed-length
+and chunked within the limit), fixed destination authority, recomputed framing
+headers, and ordered match-and-replace rules on headers or bodies.
+
+Phase 11 notes: HTTP/1.1 client keep-alive reuses connections for sequential
+and pipelined plaintext requests and across intercepted HTTPS tunnel requests;
+intercepted tunnels reuse one upstream TLS connection. `Connection` headers are
+normalized per hop; HTTP/1.0, `Connection: close`, close-delimited responses,
+and origin-close responses end the client connection. Plain HTTP still opens a
+fresh upstream connection per exchange.
+
+Remaining roadmap (designed-for but not implemented): auth profiles, report
+templates, upstream keep-alive pooling for plain HTTP, and large-body file
+spill. These are documented here so the boundary is explicit rather than
+implied.
 
 ## 6. TLS interception workflow (Phase 3 implemented)
 

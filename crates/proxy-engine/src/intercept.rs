@@ -9,7 +9,9 @@ use rustsec_common::{
 use rustsec_event_system::{AppEvent, EventBus};
 use tokio::sync::{oneshot, watch};
 
-use crate::http::{MAX_HEAD_BYTES, is_token, serialize_request_head, serialize_response_head};
+use crate::http::{
+    ConnectionMode, MAX_HEAD_BYTES, is_token, serialize_request_head, serialize_response_head,
+};
 
 const MAX_TARGET_BYTES: usize = 8192;
 
@@ -103,8 +105,28 @@ impl InterceptControl {
         Ok(slot.decision.send(action).is_ok())
     }
 
+    /// Forwards every paused message unchanged and returns how many handlers
+    /// were released.
+    pub fn resolve_all(&self, drop: bool) -> usize {
+        let slots =
+            std::mem::take(&mut *self.pending.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut delivered = 0;
+        for slot in slots {
+            let action = if drop {
+                InterceptAction::Drop
+            } else {
+                InterceptAction::Forward(slot.pending.unchanged_edit())
+            };
+            if slot.decision.send(action).is_ok() {
+                delivered += 1;
+            }
+        }
+        delivered
+    }
+
     /// Registers the message, wakes the UI, and waits for a decision.
-    /// `None` means the proxy is shutting down.
+    /// `None` means the proxy is shutting down. An expired hold forwards the
+    /// message unchanged so a forgotten breakpoint cannot hang the connection.
     pub(crate) async fn ask(
         &self,
         pending: PendingIntercept,
@@ -112,6 +134,8 @@ impl InterceptControl {
     ) -> Option<InterceptAction> {
         let id = pending.id;
         let stage = pending.stage;
+        let fallback = pending.unchanged_edit();
+        let hold = std::time::Duration::from_secs(self.settings().hold_timeout_secs);
         let (decision, mut wait) = oneshot::channel();
         self.pending
             .lock()
@@ -123,12 +147,40 @@ impl InterceptControl {
             stage,
         });
 
+        let mut expired = false;
         let action = tokio::select! {
             biased;
             () = wait_cancelled(&mut cancel) => None,
             result = &mut wait => result.ok(),
+            () = tokio::time::sleep(hold) => {
+                if let Ok(action) = wait.try_recv() {
+                    Some(action)
+                } else {
+                    let claim = {
+                        let mut guard = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+                        guard
+                            .iter()
+                            .position(|slot| slot.pending.id == id)
+                            .map(|index| guard.remove(index))
+                    };
+                    if claim.is_some() {
+                        expired = true;
+                        Some(InterceptAction::Forward(fallback))
+                    } else {
+                        // An operator decision claimed the slot first.
+                        wait.await.ok()
+                    }
+                }
+            },
         };
 
+        if expired {
+            self.events.emit(AppEvent::InterceptExpired {
+                project_id: self.project_id,
+                request_id: id,
+                stage,
+            });
+        }
         self.pending
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -309,6 +361,7 @@ pub(crate) fn normalize_request_edit(
         target,
         rustsec_common::HttpVersion::Http11,
         &headers,
+        ConnectionMode::Close,
     );
     if head.len() > MAX_HEAD_BYTES {
         return Err("edited request head is too large".into());
@@ -344,7 +397,12 @@ pub(crate) fn normalize_response_edit(
         return Err("edited body exceeds the interception size limit".into());
     }
     let headers = with_content_length(sanitize_headers(&edit.headers)?, body.len());
-    let head = serialize_response_head(status, rustsec_common::HttpVersion::Http11, &headers);
+    let head = serialize_response_head(
+        status,
+        rustsec_common::HttpVersion::Http11,
+        &headers,
+        ConnectionMode::Close,
+    );
     if head.len() > MAX_HEAD_BYTES {
         return Err("edited response head is too large".into());
     }
@@ -354,6 +412,7 @@ pub(crate) fn normalize_response_edit(
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use rustsec_common::{
         HeaderField, InterceptAction, InterceptConfig, InterceptDirection, InterceptEdit,
@@ -613,5 +672,105 @@ mod tests {
                 .iter()
                 .any(|header| header.name.eq_ignore_ascii_case("content-length"))
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hold_timeout_auto_forwards_unchanged() {
+        let events = EventBus::new(8);
+        let mut subscription = events.subscription();
+        let config = InterceptConfig {
+            hold_timeout_secs: 5,
+            ..InterceptConfig::default()
+        };
+        let control = InterceptControl::new(config, events, ProjectId::generate());
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let row = pending(InterceptStage::Request);
+        let expected = row.clone();
+        let task = tokio::spawn({
+            let control = Arc::clone(&control);
+            async move { control.ask(row, cancel_rx).await }
+        });
+        let id = wait_for_pending(&control).await;
+        assert!(matches!(
+            subscription.try_recv(),
+            Ok(AppEvent::InterceptPending { .. })
+        ));
+
+        tokio::time::advance(Duration::from_secs(5)).await;
+        match task.await.unwrap() {
+            Some(InterceptAction::Forward(edit)) => {
+                assert_eq!(edit.method, expected.method);
+                assert_eq!(edit.target, expected.target);
+                assert_eq!(edit.headers, expected.headers);
+                assert_eq!(edit.body, expected.body);
+            }
+            other => panic!("expected auto-forward, got {other:?}"),
+        }
+        assert_eq!(control.list().len(), 0);
+        assert!(matches!(
+            subscription.try_recv(),
+            Ok(AppEvent::InterceptExpired { request_id, stage: InterceptStage::Request, .. })
+                if request_id == id
+        ));
+        assert!(matches!(
+            subscription.try_recv(),
+            Ok(AppEvent::InterceptResolved { request_id, .. }) if request_id == id
+        ));
+        let _ = cancel_tx;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn resolve_all_forwards_every_pending_handler() {
+        let control = InterceptControl::new(
+            InterceptConfig::default(),
+            EventBus::new(8),
+            ProjectId::generate(),
+        );
+        let mut tasks = Vec::new();
+        for _ in 0..2 {
+            let (cancel_tx, cancel_rx) = watch::channel(false);
+            let control = Arc::clone(&control);
+            let row = pending(InterceptStage::Request);
+            tasks.push((
+                cancel_tx,
+                tokio::spawn(async move { control.ask(row, cancel_rx).await }),
+            ));
+        }
+        for _ in 0..100 {
+            if control.list().len() == 2 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(control.list().len(), 2);
+        assert_eq!(control.resolve_all(false), 2);
+        assert_eq!(control.list().len(), 0);
+        for (cancel_tx, task) in tasks {
+            assert!(matches!(
+                task.await.unwrap(),
+                Some(InterceptAction::Forward(edit)) if edit.target == "/"
+            ));
+            let _ = cancel_tx;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn resolve_all_can_drop_every_pending_handler() {
+        let control = InterceptControl::new(
+            InterceptConfig::default(),
+            EventBus::new(8),
+            ProjectId::generate(),
+        );
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let row = pending(InterceptStage::Response);
+        let task = tokio::spawn({
+            let control = Arc::clone(&control);
+            async move { control.ask(row, cancel_rx).await }
+        });
+        wait_for_pending(&control).await;
+        assert_eq!(control.resolve_all(true), 1);
+        assert_eq!(control.list().len(), 0);
+        assert_eq!(task.await.unwrap(), Some(InterceptAction::Drop));
+        let _ = cancel_tx;
     }
 }

@@ -249,3 +249,91 @@ pub async fn spawn_echo_server() -> Origin {
     });
     Origin { addr }
 }
+
+/// Reads exactly one HTTP/1.x response (head plus framed body) without
+/// buffering past the response boundary, so persistent connections can be
+/// exercised by calling this repeatedly on the same stream.
+pub async fn read_response<S>(stream: &mut S) -> Vec<u8>
+where
+    S: tokio::io::AsyncRead + Unpin,
+{
+    let mut response = Vec::new();
+    let mut byte = [0u8; 1];
+    while !response.ends_with(b"\r\n\r\n") {
+        let n = timeout(Duration::from_secs(5), stream.read(&mut byte))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(
+            n,
+            0,
+            "connection closed before response head: {:?}",
+            String::from_utf8_lossy(&response)
+        );
+        response.push(byte[0]);
+    }
+    let head = String::from_utf8_lossy(&response).to_ascii_lowercase();
+    let content_length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:"))
+        .and_then(|value| value.trim().parse::<usize>().ok());
+    let chunked = head
+        .lines()
+        .any(|line| line.starts_with("transfer-encoding:") && line.contains("chunked"));
+    if chunked {
+        loop {
+            let mut line = Vec::new();
+            while !line.ends_with(b"\n") {
+                let n = timeout(Duration::from_secs(5), stream.read(&mut byte))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_ne!(n, 0, "connection closed in chunk framing");
+                line.push(byte[0]);
+            }
+            response.extend_from_slice(&line);
+            let size = usize::from_str_radix(
+                std::str::from_utf8(&line)
+                    .unwrap_or("\r\n")
+                    .trim()
+                    .split(';')
+                    .next()
+                    .unwrap_or(""),
+                16,
+            )
+            .unwrap();
+            if size == 0 {
+                loop {
+                    let mut trailer = Vec::new();
+                    while !trailer.ends_with(b"\n") {
+                        let n = timeout(Duration::from_secs(5), stream.read(&mut byte))
+                            .await
+                            .unwrap()
+                            .unwrap();
+                        assert_ne!(n, 0, "connection closed in chunk trailers");
+                        trailer.push(byte[0]);
+                    }
+                    response.extend_from_slice(&trailer);
+                    if trailer == b"\r\n" || trailer == b"\n" {
+                        break;
+                    }
+                }
+                break;
+            }
+            let mut data = vec![0u8; size + 2];
+            timeout(Duration::from_secs(5), stream.read_exact(&mut data))
+                .await
+                .unwrap()
+                .unwrap();
+            response.extend_from_slice(&data);
+        }
+    } else if let Some(length) = content_length {
+        let mut body = vec![0u8; length];
+        timeout(Duration::from_secs(5), stream.read_exact(&mut body))
+            .await
+            .unwrap()
+            .unwrap();
+        response.extend_from_slice(&body);
+    }
+    response
+}
