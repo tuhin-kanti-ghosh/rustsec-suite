@@ -12,7 +12,8 @@ and Windows.
 RustSec Suite sits between your browser or CLI tool and the target:
 
 - **Proxy.** HTTP/1.1 forward proxy with strict parsing, streamed bodies, capped
-  capture, and persistent client connections. Binds to loopback by default.
+  capture, persistent client connections, and pooled idle upstream connections.
+  Binds to loopback by default.
 - **HTTPS interception.** Optional. Generates a local CA, mints per-host
   certificates, and opens the upstream connection with normal certificate
   verification, which is never disabled.
@@ -57,15 +58,17 @@ closing the window shuts it down cleanly.
 
 HTTP/2 or QUIC interception (ALPN is `http/1.1` only), upstream mutual TLS,
 certificate-pinning bypass, redirect following in the Repeater, Intruder modes
-other than Sniper, upstream keep-alive pooling for plain HTTP, and body spooling
-(captured bodies are capped in the database). Close-delimited bodies and bodies
+other than Sniper, and body spooling (captured bodies are capped in the
+database). Close-delimited bodies and bodies
 above the configured interception limit are forwarded without being paused;
 chunked bodies are paused only while their decoded size fits the limit, and an
 oversized chunked stream falls back to streaming with a warning. A buffered
 chunked message is forwarded with `Content-Length` and its trailers are dropped.
 WebSocket frames bypass interception. Client connections are kept alive for
-HTTP/1.1; intercepted HTTPS tunnels reuse one upstream TLS connection and close
-the client connection when the origin closes it. Clients that pin certificates or
+HTTP/1.1 and plain HTTP reuses idle upstream connections to the same origin
+(rechecked against the current scope policy); intercepted HTTPS tunnels reuse
+one upstream TLS connection and close the client connection when the origin
+closes it. Clients that pin certificates or
 require mTLS cannot be intercepted; those connections fail with a recorded error.
 
 ## Install

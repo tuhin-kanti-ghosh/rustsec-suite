@@ -30,6 +30,13 @@ versioning.
   origin-close responses terminate the client connection. Intercepted HTTPS
   tunnels reuse the upstream TLS connection and send TLS `close_notify` on
   shutdown.
+- Upstream keep-alive pooling for plain HTTP: idle upstream connections are
+  reused across client connections for the same host and port, bounded to 32
+  idle connections with a 30 s idle timeout. Checkout discards closed sockets
+  and rechecks the peer address against the current scope policy; connections
+  return to the pool only after a fully framed, reusable response. Idempotent
+  bodyless requests are retried once on a fresh connection if a pooled
+  connection fails before any response bytes; other failures surface as before.
 
 ### Fixed
 

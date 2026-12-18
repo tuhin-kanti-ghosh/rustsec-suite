@@ -352,6 +352,7 @@ async fn run(
     let settings = Arc::new(settings);
     let conn_sem = Arc::new(Semaphore::new(settings.max_connections.max(1)));
     let capture_sem = Arc::new(Semaphore::new(settings.capture_slots.max(1)));
+    let upstream_pool = Arc::new(crate::pool::UpstreamPool::new());
     let (writer_tx, writer_rx) = mpsc::channel::<QueuedExchange>(settings.writer_queue.max(1));
     let (cancel_tx, cancel_rx) = watch::channel(false);
 
@@ -408,6 +409,7 @@ async fn run(
                     store: store.clone(),
                     events: events.clone(),
                     intercept: Arc::clone(&intercept),
+                    upstream_pool: Arc::clone(&upstream_pool),
                     project_id,
                 };
                 let task_counters = Arc::clone(&counters);

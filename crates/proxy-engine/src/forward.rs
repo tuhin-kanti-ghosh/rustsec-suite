@@ -31,6 +31,7 @@ use crate::{
         InterceptControl, apply_body_rules, apply_header_rules, normalize_request_edit,
         normalize_response_edit,
     },
+    pool::UpstreamPool,
     server::{ProxyCounters, ProxySettings, QueuedExchange},
 };
 
@@ -44,6 +45,7 @@ pub(crate) struct Shared {
     pub(crate) store: rustsec_storage::ProjectStore,
     pub(crate) events: rustsec_event_system::EventBus,
     pub(crate) intercept: Arc<InterceptControl>,
+    pub(crate) upstream_pool: Arc<UpstreamPool>,
     pub(crate) project_id: rustsec_common::ProjectId,
 }
 
@@ -261,6 +263,13 @@ pub(crate) async fn resolve_and_connect(
         }
     }
     Err(ConnectFailure::Connect(last_error))
+}
+
+fn is_idempotent_method(method: &str) -> bool {
+    matches!(
+        method,
+        "GET" | "HEAD" | "OPTIONS" | "TRACE" | "PUT" | "DELETE"
+    )
 }
 
 fn scope_block_exchange(
@@ -917,6 +926,8 @@ async fn intercept_connect(
         }
 
         loop {
+            let mut upstream_reusable = false;
+            let mut retryable = false;
             let keep_alive = forward_connected(
                 shared,
                 cancel,
@@ -931,6 +942,9 @@ async fn intercept_connect(
                 started,
                 connect_timing,
                 true,
+                &mut upstream_reusable,
+                false,
+                &mut retryable,
             )
             .await;
             if !keep_alive {
@@ -1619,71 +1633,110 @@ where
         return false;
     }
 
-    let (upstream, connect_elapsed) = match resolve_and_connect(
-        &parsed.host,
-        parsed.port,
-        &snapshot,
-        shared.settings.connect_timeout,
-    )
-    .await
-    {
-        Ok(result) => result,
-        Err(failure) => {
-            let (status, detail, scope) = connect_failure_parts(&failure);
-            if matches!(failure, ConnectFailure::Private) {
-                shared.counters.blocked_inc();
-            } else {
-                shared.counters.error_inc();
-            }
-            let exchange = build_exchange(
-                rustsec_common::RequestId::generate(),
-                started_at,
-                started,
-                scope,
-                &parsed.scheme,
+    let request_intercept_enabled = shared.intercept.settings().requests;
+    let mut retried = false;
+    loop {
+        let checked_out = if retried {
+            None
+        } else {
+            shared
+                .upstream_pool
+                .checkout(&parsed.host, parsed.port, &snapshot)
+        };
+        let from_pool = checked_out.is_some();
+        let (upstream, connect_elapsed) = if let Some(stream) = checked_out {
+            (stream, None)
+        } else {
+            match resolve_and_connect(
                 &parsed.host,
                 parsed.port,
-                CapturedRequest {
-                    raw_head,
-                    method: parsed.method.clone(),
-                    target: parsed.origin_form.clone(),
-                    version: parsed.version,
-                    headers: parsed.headers.clone(),
-                    body: empty_body(),
-                },
-                None,
-                None,
-                None,
-                0,
-                0,
-                Some(detail.clone()),
-            );
-            enqueue(shared, exchange, None).await;
-            let _ = client_w
-                .write_all(&generated_response(status, &detail))
-                .await;
-            return false;
-        }
-    };
+                &snapshot,
+                shared.settings.connect_timeout,
+            )
+            .await
+            {
+                Ok((stream, elapsed)) => (stream, Some(elapsed)),
+                Err(failure) => {
+                    let (status, detail, scope) = connect_failure_parts(&failure);
+                    if matches!(failure, ConnectFailure::Private) {
+                        shared.counters.blocked_inc();
+                    } else {
+                        shared.counters.error_inc();
+                    }
+                    let exchange = build_exchange(
+                        rustsec_common::RequestId::generate(),
+                        started_at,
+                        started,
+                        scope,
+                        &parsed.scheme,
+                        &parsed.host,
+                        parsed.port,
+                        CapturedRequest {
+                            raw_head: raw_head.clone(),
+                            method: parsed.method.clone(),
+                            target: parsed.origin_form.clone(),
+                            version: parsed.version,
+                            headers: parsed.headers.clone(),
+                            body: empty_body(),
+                        },
+                        None,
+                        None,
+                        None,
+                        0,
+                        0,
+                        Some(detail.clone()),
+                    );
+                    enqueue(shared, exchange, None).await;
+                    let _ = client_w
+                        .write_all(&generated_response(status, &detail))
+                        .await;
+                    return false;
+                }
+            }
+        };
 
-    let (up_read_half, mut up_w) = tokio::io::split(upstream);
-    let mut up_r = BufReader::new(up_read_half);
-    forward_connected(
-        shared,
-        cancel,
-        client_r,
-        client_w,
-        &mut up_r,
-        &mut up_w,
-        raw_head,
-        parsed,
-        &parsed.scheme,
-        started_at,
-        started,
-        Some(connect_elapsed),
-        false,
-    )
-    .await
+        let (up_read_half, mut up_w) = tokio::io::split(upstream);
+        let mut up_r = BufReader::new(up_read_half);
+        let mut upstream_reusable = false;
+        let mut retryable = false;
+        let allow_retry = from_pool
+            && !retried
+            && parsed.framing == BodyFraming::None
+            && is_idempotent_method(&parsed.method)
+            && !parsed.expect_continue
+            && !request_intercept_enabled
+            && !*cancel.borrow();
+        let client_keep_alive = forward_connected(
+            shared,
+            cancel,
+            client_r,
+            client_w,
+            &mut up_r,
+            &mut up_w,
+            raw_head.clone(),
+            parsed,
+            &parsed.scheme,
+            started_at,
+            started,
+            connect_elapsed,
+            true,
+            &mut upstream_reusable,
+            allow_retry,
+            &mut retryable,
+        )
+        .await;
+        if retryable {
+            retried = true;
+            continue;
+        }
+        if upstream_reusable && up_r.buffer().is_empty() {
+            let stream = up_r.into_inner().unsplit(up_w);
+            shared
+                .upstream_pool
+                .release(&parsed.host, parsed.port, stream);
+        }
+        return client_keep_alive;
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1702,6 +1755,9 @@ async fn forward_connected<CR, CW, UR, UW>(
     started: Instant,
     connect_elapsed: Option<Duration>,
     upstream_keep_alive: bool,
+    upstream_reusable: &mut bool,
+    allow_retry: bool,
+    retryable: &mut bool,
 ) -> bool
 where
     CR: tokio::io::AsyncRead + Unpin,
@@ -1987,6 +2043,10 @@ where
                 None
             );
             enqueue(shared, exchange, Some(permit)).await;
+            if allow_retry {
+                *retryable = true;
+                return false;
+            }
             let _ = client_w
                 .write_all(&generated_response(502, "connect failed: upstream closed"))
                 .await;
@@ -2065,7 +2125,31 @@ where
         };
         let raw = match raw_result {
             Ok(Ok(raw)) => raw,
-            Ok(Err(HttpError::TooLarge(raw) | HttpError::Incomplete(raw))) => {
+            Ok(Err(HttpError::Incomplete(raw))) => {
+                shared.counters.error_inc();
+                let partial = CapturedResponse {
+                    raw_head: raw,
+                    status: None,
+                    version: None,
+                    headers: Vec::new(),
+                    body: empty_body(),
+                };
+                let exchange = finish!(
+                    Some(partial),
+                    Some("malformed upstream response".to_owned()),
+                    None
+                );
+                enqueue(shared, exchange, Some(permit)).await;
+                if allow_retry {
+                    *retryable = true;
+                    return false;
+                }
+                let _ = client_w
+                    .write_all(&generated_response(502, "malformed upstream response"))
+                    .await;
+                return false;
+            }
+            Ok(Err(HttpError::TooLarge(raw))) => {
                 shared.counters.error_inc();
                 let partial = CapturedResponse {
                     raw_head: raw,
@@ -2090,6 +2174,10 @@ where
                 let exchange =
                     finish!(None, Some("upstream response read failed".to_owned()), None);
                 enqueue(shared, exchange, Some(permit)).await;
+                if allow_retry {
+                    *retryable = true;
+                    return false;
+                }
                 let _ = client_w
                     .write_all(&generated_response(502, "upstream response read failed"))
                     .await;
@@ -2353,6 +2441,7 @@ where
         };
         let exchange = finish!(Some(captured_response), None, Some(ttfb));
         enqueue(shared, exchange, Some(permit)).await;
+        *upstream_reusable = upstream_response_reusable;
         return keep_alive;
     }
 
@@ -2437,6 +2526,7 @@ where
         body: resp_capture.finish(),
     };
     let keep_alive = keep_alive && relay_error.is_none();
+    *upstream_reusable = upstream_response_reusable && relay_error.is_none();
     let exchange = finish!(Some(captured_response), relay_error, Some(ttfb));
     enqueue(shared, exchange, Some(permit)).await;
     keep_alive

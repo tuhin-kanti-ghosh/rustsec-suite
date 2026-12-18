@@ -9,6 +9,7 @@ mod forward;
 mod http;
 mod intercept;
 mod intruder;
+mod pool;
 mod scan_engine;
 mod scanner;
 mod server;

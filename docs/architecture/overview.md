@@ -217,8 +217,8 @@ Phase 11 notes: HTTP/1.1 client keep-alive reuses connections for sequential
 and pipelined plaintext requests and across intercepted HTTPS tunnel requests;
 intercepted tunnels reuse one upstream TLS connection. `Connection` headers are
 normalized per hop; HTTP/1.0, `Connection: close`, close-delimited responses,
-and origin-close responses end the client connection. Plain HTTP still opens a
-fresh upstream connection per exchange.
+and origin-close responses end the client connection. Plain HTTP opened a fresh
+upstream connection per exchange until Phase 13.
 
 Phase 12 notes: auth profiles are per-project named header sets stored as JSON
 in `auth_profiles` (migration `0009`), validated on create (token header names,
@@ -229,9 +229,21 @@ fan-out. Profile headers replace same-named request headers
 case-insensitively and are appended in profile order. Values are masked in the
 UI until revealed and never logged.
 
-Remaining roadmap (designed-for but not implemented): report templates,
-upstream keep-alive pooling for plain HTTP, and large-body file spill. These
-are documented here so the boundary is explicit rather than implied.
+Phase 13 notes: plain HTTP reuses idle upstream connections from a shared pool
+keyed by host and port (32 idle connections total, 30 s idle timeout, evicting
+the oldest when full). Checkout prunes expired entries, discards sockets that
+are readable (EOF or unsolicited bytes), and rechecks the peer address against
+the current scope policy so a tightened policy cannot be bypassed. A connection
+returns to the pool only when the request asked for keep-alive, the response
+was fully read and framed as reusable, and no relay error occurred. If a pooled
+connection fails before any response bytes for an idempotent bodyless request,
+the exchange is retried once on a fresh connection; requests with bodies and
+non-idempotent requests are never retried, and request interception disables
+retry.
+
+Remaining roadmap (designed-for but not implemented): report templates and
+large-body file spill. These are documented here so the boundary is explicit
+rather than implied.
 
 ## 6. TLS interception workflow (Phase 3 implemented)
 
