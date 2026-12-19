@@ -9,6 +9,7 @@ mod notes;
 mod plugins;
 mod pool;
 mod project;
+mod report_templates;
 mod scanner_store;
 mod time;
 mod ws_frames;

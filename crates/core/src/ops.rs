@@ -11,8 +11,8 @@ use rustsec_common::{
     ExchangeSummary, Finding, FindingId, FindingStatus, HeaderField, HistoryFilter,
     InterceptAction, IntruderResultSummary, IntruderRunId, NewProject, Note, NoteId, NoteParent,
     PendingIntercept, PluginHook, PluginId, PluginInfo, ProjectId, ProjectSummary, ProxyMetrics,
-    ProxyState, RequestId, ScanMode, ScanRunId, ScanRunStatus, ScopeKind, ScopeRule, ScopeRuleId,
-    Severity, SiteMapNode,
+    ProxyState, ReportTemplate, ReportTemplateId, RequestId, ScanMode, ScanRunId, ScanRunStatus,
+    ScopeKind, ScopeRule, ScopeRuleId, Severity, SiteMapNode,
 };
 use rustsec_configuration::{AppConfig, AppPaths};
 use rustsec_event_system::EventBus;
@@ -142,9 +142,22 @@ pub enum OpRequest {
         project_id: ProjectId,
         note_id: NoteId,
     },
+    ListReportTemplates {
+        project_id: ProjectId,
+    },
+    AddReportTemplate {
+        project_id: ProjectId,
+        name: String,
+        body: String,
+    },
+    DeleteReportTemplate {
+        project_id: ProjectId,
+        template_id: ReportTemplateId,
+    },
     GenerateReport {
         project_id: ProjectId,
         include_false_positives: bool,
+        template_id: Option<ReportTemplateId>,
     },
     ListWsFrames {
         project_id: ProjectId,
@@ -325,6 +338,18 @@ pub enum OpOutcome {
     NoteDeleted {
         project_id: ProjectId,
         note_id: NoteId,
+    },
+    ReportTemplates {
+        project_id: ProjectId,
+        rows: Vec<ReportTemplate>,
+    },
+    ReportTemplateAdded {
+        project_id: ProjectId,
+        template: ReportTemplate,
+    },
+    ReportTemplateDeleted {
+        project_id: ProjectId,
+        template_id: ReportTemplateId,
     },
     ReportGenerated {
         project_id: ProjectId,
@@ -773,11 +798,39 @@ async fn handle_network(core: &SuiteCore, request: OpRequest) -> OpOutcome {
             },
             Err(error) => failed(&error),
         },
+        OpRequest::ListReportTemplates { project_id } => {
+            match core.list_report_templates(project_id).await {
+                Ok(rows) => OpOutcome::ReportTemplates { project_id, rows },
+                Err(error) => failed(&error),
+            }
+        }
+        OpRequest::AddReportTemplate {
+            project_id,
+            name,
+            body,
+        } => match core.add_report_template(project_id, &name, body).await {
+            Ok(template) => OpOutcome::ReportTemplateAdded {
+                project_id,
+                template,
+            },
+            Err(error) => failed(&error),
+        },
+        OpRequest::DeleteReportTemplate {
+            project_id,
+            template_id,
+        } => match core.delete_report_template(project_id, template_id).await {
+            Ok(()) => OpOutcome::ReportTemplateDeleted {
+                project_id,
+                template_id,
+            },
+            Err(error) => failed(&error),
+        },
         OpRequest::GenerateReport {
             project_id,
             include_false_positives,
+            template_id,
         } => match core
-            .generate_report(project_id, include_false_positives)
+            .generate_report(project_id, include_false_positives, template_id)
             .await
         {
             Ok((path, findings_included)) => OpOutcome::ReportGenerated {

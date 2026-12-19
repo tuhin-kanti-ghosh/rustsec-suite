@@ -7,6 +7,7 @@ pub mod ids;
 pub mod intercept;
 pub mod project;
 pub mod proxy;
+pub mod report;
 pub mod scope;
 
 pub use auth::{
@@ -24,8 +25,8 @@ pub use capture::{
 };
 pub use fs::{create_private_dir, ensure_private_dir, write_private_file_atomic};
 pub use ids::{
-    AuthProfileId, FindingId, IdParseError, IntruderRunId, NoteId, PluginId, ProjectId, RequestId,
-    ScanRunId, ScopeRuleId,
+    AuthProfileId, FindingId, IdParseError, IntruderRunId, NoteId, PluginId, ProjectId,
+    ReportTemplateId, RequestId, ScanRunId, ScopeRuleId,
 };
 pub use intercept::{
     InterceptAction, InterceptConfig, InterceptDirection, InterceptEdit, InterceptPart,
@@ -37,6 +38,11 @@ pub use project::{
     normalize_description, normalize_project_name, slugify,
 };
 pub use proxy::{CaInfo, ProxyMetrics, ProxyState};
+pub use report::{
+    DEFAULT_REPORT_TEMPLATE, MAX_REPORT_TEMPLATE_BYTES, MAX_REPORT_TEMPLATE_NAME_CHARS,
+    MAX_REPORT_TEMPLATES, REPORT_TEMPLATE_PLACEHOLDERS, ReportTemplate, ReportTemplateError,
+    normalize_report_template_name, validate_report_template_body,
+};
 pub use scope::{
     ScopeBlock, ScopeError, ScopeKind, ScopePolicy, ScopeRule, ScopeSpec, is_restricted_address,
     normalize_host,

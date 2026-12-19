@@ -1,5 +1,7 @@
 use chrono::{DateTime, Utc};
-use rustsec_common::{Finding, FindingStatus, ScanRunSummary, ScopeRule, Severity};
+use rustsec_common::{
+    DEFAULT_REPORT_TEMPLATE, Finding, FindingStatus, ScanRunSummary, ScopeRule, Severity,
+};
 
 fn escape_html(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -42,53 +44,12 @@ fn finding_block(finding: &Finding) -> String {
     )
 }
 
-/// Renders the self-contained HTML report. Pure function of its inputs;
-/// every interpolated string is escaped. Findings marked false positive are
-/// excluded unless `include_false_positives` is set, in which case they are
-/// listed in their own final section.
 fn pushf(out: &mut String, args: std::fmt::Arguments<'_>) {
     let _ = std::fmt::Write::write_fmt(out, args);
 }
 
-#[must_use]
-#[allow(clippy::too_many_lines)]
-pub fn render_report(
-    project_name: &str,
-    generated_at: DateTime<Utc>,
-    scope_rules: &[ScopeRule],
-    findings: &[Finding],
-    runs: &[ScanRunSummary],
-    include_false_positives: bool,
-) -> String {
+fn scope_block(scope_rules: &[ScopeRule]) -> String {
     let mut out = String::new();
-    out.push_str("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">");
-    pushf(
-        &mut out,
-        format_args!(
-            "<title>RustSec Suite report — {}</title>",
-            escape_html(project_name)
-        ),
-    );
-    out.push_str(
-        "<style>body{font-family:system-ui,sans-serif;max-width:900px;margin:2em auto;padding:0 1em;color:#111} \
-         table{border-collapse:collapse}td,th{border:1px solid #bbb;padding:4px 8px;text-align:left} \
-         .finding{border-top:1px solid #ccc;padding:8px 0}pre{background:#f4f4f4;padding:8px;white-space:pre-wrap} \
-         .check{color:#555;font-size:0.85em}</style></head><body>",
-    );
-    pushf(
-        &mut out,
-        format_args!(
-            "<h1>RustSec Suite report — {}</h1><p>Generated {} UTC.</p>",
-            escape_html(project_name),
-            generated_at.format("%Y-%m-%d %H:%M:%S")
-        ),
-    );
-    out.push_str(
-        "<p><em>Observations only: this report lists what the installed checks \
-         observed. Absence of a finding is not proof that an issue is absent.</em></p>",
-    );
-
-    out.push_str("<h2>Scope</h2>");
     if scope_rules.is_empty() {
         out.push_str("<p>No scope rules configured — the proxy blocks all traffic by default.</p>");
     } else {
@@ -105,7 +66,11 @@ pub fn render_report(
         }
         out.push_str("</table>");
     }
+    out
+}
 
+fn findings_block(findings: &[Finding], include_false_positives: bool) -> String {
+    let mut out = String::new();
     let main_findings: Vec<&Finding> = findings
         .iter()
         .filter(|f| f.status != FindingStatus::FalsePositive)
@@ -115,7 +80,6 @@ pub fn render_report(
         .filter(|f| f.status == FindingStatus::FalsePositive)
         .collect();
 
-    out.push_str("<h2>Findings</h2>");
     if main_findings.is_empty() {
         out.push_str("<p>No findings recorded.</p>");
     } else {
@@ -151,8 +115,11 @@ pub fn render_report(
             out.push_str(&finding_block(finding));
         }
     }
+    out
+}
 
-    out.push_str("<h2>Scan runs</h2>");
+fn scan_runs_block(runs: &[ScanRunSummary]) -> String {
+    let mut out = String::new();
     if runs.is_empty() {
         out.push_str("<p>No scans recorded.</p>");
     } else {
@@ -174,37 +141,104 @@ pub fn render_report(
         }
         out.push_str("</table>");
     }
+    out
+}
 
-    out.push_str(
-        "<footer><p>Generated locally by RustSec Suite. Evidence snippets only; \
-         no traffic bodies are included.</p></footer></body></html>",
-    );
+/// Renders the self-contained HTML report from an optional custom template.
+/// Every interpolated value is escaped and inserted in one pass, so placeholder
+/// text inside evidence is never expanded. `None` uses the built-in layout.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn render_report(
+    project_name: &str,
+    generated_at: DateTime<Utc>,
+    scope_rules: &[ScopeRule],
+    findings: &[Finding],
+    runs: &[ScanRunSummary],
+    include_false_positives: bool,
+    template: Option<&str>,
+) -> String {
+    let template = template.unwrap_or(DEFAULT_REPORT_TEMPLATE);
+    let project = escape_html(project_name);
+    let generated_at = generated_at.format("%Y-%m-%d %H:%M:%S UTC").to_string();
+    let disclaimer = "<p><em>Observations only: this report lists what the installed checks \
+         observed. Absence of a finding is not proof that an issue is absent.</em></p>";
+    let scope = scope_block(scope_rules);
+    let findings_html = findings_block(findings, include_false_positives);
+    let runs_html = scan_runs_block(runs);
+
+    let mut out = String::with_capacity(template.len() + findings_html.len());
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("}}") else {
+            out.push_str("{{");
+            rest = after;
+            continue;
+        };
+        let name = after[..end].trim();
+        let value = match name {
+            "project_name" => Some(project.as_str()),
+            "generated_at" => Some(generated_at.as_str()),
+            "disclaimer" => Some(disclaimer),
+            "scope" => Some(scope.as_str()),
+            "findings" => Some(findings_html.as_str()),
+            "scan_runs" => Some(runs_html.as_str()),
+            _ => None,
+        };
+        if let Some(value) = value {
+            out.push_str(value);
+        } else {
+            out.push_str("{{");
+            out.push_str(&after[..end]);
+            out.push_str("}}");
+        }
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
     out
 }
 
 #[cfg(test)]
 mod tests {
-    use rustsec_common::{FindingId, ScanMode, ScanRunId};
+    use rustsec_common::{FindingId, ScanMode, ScanRunId, ScopeKind, ScopeRuleId, ScopeSpec};
 
     use super::*;
 
-    #[test]
-    fn render_escapes_and_filters() {
-        let finding = Finding {
+    fn finding(
+        check_id: &str,
+        title: &str,
+        evidence: &str,
+        severity: Severity,
+        status: FindingStatus,
+    ) -> Finding {
+        Finding {
             id: FindingId::generate(),
-            check_id: "missing-hsts".into(),
-            title: "Missing <b>HSTS</b>".into(),
-            severity: Severity::Medium,
-            status: FindingStatus::Open,
+            check_id: check_id.into(),
+            title: title.into(),
+            severity,
+            status,
             scheme: "https".into(),
             host: "example.com".into(),
             port: 443,
             path: "/".into(),
             exchange_id: None,
-            evidence: "<script>alert(1)</script>".into(),
+            evidence: evidence.into(),
             created_at: Utc::now(),
-        };
-        let html = render_report("proj", Utc::now(), &[], &[finding], &[], false);
+        }
+    }
+
+    #[test]
+    fn render_escapes_and_filters() {
+        let finding = finding(
+            "missing-hsts",
+            "Missing <b>HSTS</b>",
+            "<script>alert(1)</script>",
+            Severity::Medium,
+            FindingStatus::Open,
+        );
+        let html = render_report("proj", Utc::now(), &[], &[finding], &[], false, None);
         assert!(html.contains("&lt;script&gt;"));
         assert!(!html.contains("<script>alert(1)</script>"));
         assert!(html.contains("Absence of a finding is not proof"));
@@ -218,7 +252,131 @@ mod tests {
             findings_created: 1,
             error: None,
         };
-        let html = render_report("proj", Utc::now(), &[], &[], &[run], false);
+        let html = render_report("proj", Utc::now(), &[], &[], &[run], false, None);
         assert!(html.contains("passive"));
+        assert!(html.contains("<h2>Scan runs</h2>"));
+    }
+
+    #[test]
+    fn custom_template_reorders_sections_and_escapes_once() {
+        let generated_at = DateTime::from_timestamp(0, 0).unwrap();
+        let finding = finding(
+            "missing-csp",
+            "Bad <b>title</b> & stuff",
+            "<script>alert(1)</script> {{project_name}}",
+            Severity::High,
+            FindingStatus::Open,
+        );
+        let rule = ScopeRule {
+            id: ScopeRuleId::generate(),
+            spec: ScopeSpec {
+                pattern: "*.example.test".into(),
+                kind: ScopeKind::Include,
+                host: "example.test".into(),
+                port: None,
+                wildcard: true,
+                cidr_prefix: None,
+            },
+            created_at: generated_at,
+        };
+        let run = ScanRunSummary {
+            id: ScanRunId::generate(),
+            started_at: generated_at,
+            finished_at: None,
+            mode: ScanMode::Active,
+            status: "complete".into(),
+            targets_checked: 2,
+            findings_created: 1,
+            error: None,
+        };
+        let template = "<!DOCTYPE html><html><head><title>{{ project_name }}</title></head>\
+            <body>{{disclaimer}}<p>{{generated_at}}</p>{{scope}}{{findings}}{{scan_runs}}</body></html>";
+        let html = render_report(
+            "Acme <North> & Co",
+            generated_at,
+            &[rule],
+            &[finding],
+            &[run],
+            false,
+            Some(template),
+        );
+        assert!(
+            !html.contains("Scan runs"),
+            "custom template should control headings: {html}"
+        );
+        assert!(
+            html.contains("<title>Acme &lt;North&gt; &amp; Co</title>"),
+            "{html}"
+        );
+        assert!(html.contains("1970-01-01 00:00:00 UTC"), "{html}");
+        assert!(html.contains("Absence of a finding is not proof"), "{html}");
+        assert!(html.contains("*.example.test"), "{html}");
+        assert!(
+            html.contains("Bad &lt;b&gt;title&lt;/b&gt; &amp; stuff"),
+            "{html}"
+        );
+        assert!(
+            html.contains("&lt;script&gt;alert(1)&lt;/script&gt; {{project_name}}"),
+            "{html}"
+        );
+        assert!(!html.contains("<script>alert(1)</script>"), "{html}");
+        assert_eq!(
+            html.matches("Acme").count(),
+            1,
+            "evidence placeholder must not be expanded: {html}"
+        );
+        assert!(html.contains("active"), "{html}");
+    }
+
+    #[test]
+    fn custom_template_false_positive_toggle() {
+        let open = finding(
+            "open",
+            "Open finding",
+            "open-evidence",
+            Severity::Medium,
+            FindingStatus::Open,
+        );
+        let fp = finding(
+            "fp",
+            "False positive finding",
+            "<script>fp-evidence</script>",
+            Severity::Low,
+            FindingStatus::FalsePositive,
+        );
+        let findings = [open, fp];
+        let template = "<main>{{findings}}</main>";
+
+        let excluded = render_report(
+            "proj",
+            Utc::now(),
+            &[],
+            &findings,
+            &[],
+            false,
+            Some(template),
+        );
+        assert!(excluded.contains("Open finding"), "{excluded}");
+        assert!(!excluded.contains("fp-evidence"), "{excluded}");
+        assert!(!excluded.contains("False positives"), "{excluded}");
+
+        let included = render_report(
+            "proj",
+            Utc::now(),
+            &[],
+            &findings,
+            &[],
+            true,
+            Some(template),
+        );
+        assert!(included.contains("False positives (1)"), "{included}");
+        assert!(
+            included.contains("&lt;script&gt;fp-evidence&lt;/script&gt;"),
+            "{included}"
+        );
+        assert!(
+            !included.contains("<script>fp-evidence</script>"),
+            "{included}"
+        );
     }
 }

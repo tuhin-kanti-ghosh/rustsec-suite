@@ -192,8 +192,8 @@ check+target among open/acknowledged rows (migration `0005`).
 Phase 7 notes: notes are single-parent rows (migration `0006`) shown in
 exchange/finding detail; reports are rendered by core as escaped,
 self-contained HTML (evidence snippets only, no bodies) and written via the
-private atomic writer into `<project>/reports/`. Report templates remain
-deferred.
+private atomic writer into `<project>/reports/`. Report templates were deferred
+to Phase 14.
 
 Phase 8 notes: WebSocket upgrades are detected in the strict parser and
 relayed frame-by-frame after the 101 handshake; only frame metadata is
@@ -241,9 +241,17 @@ the exchange is retried once on a fresh connection; requests with bodies and
 non-idempotent requests are never retried, and request interception disables
 retry.
 
-Remaining roadmap (designed-for but not implemented): report templates and
-large-body file spill. These are documented here so the boundary is explicit
-rather than implied.
+Phase 14 notes: report templates are per-project named HTML bodies stored in
+`report_templates` (migration `0010`, up to 32 per project, 64 KiB per body).
+Bodies are validated on create (non-empty, known placeholders only, must
+include `{{findings}}`). The renderer substitutes `project_name`,
+`generated_at`, `disclaimer`, `scope`, `findings`, and `scan_runs` in one pass
+with escaped values, so placeholder text inside evidence is never expanded and
+custom templates control layout. The built-in layout remains the default; false
+positives stay excluded unless requested, then appear within `{{findings}}`.
+
+Remaining roadmap (designed-for but not implemented): large-body file spill.
+This is documented here so the boundary is explicit rather than implied.
 
 ## 6. TLS interception workflow (Phase 3 implemented)
 

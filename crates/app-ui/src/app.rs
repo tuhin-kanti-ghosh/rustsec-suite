@@ -7,8 +7,9 @@ use egui::{Align, Align2, Key, Layout, RichText};
 use rustsec_common::{
     AuthProfile, AuthProfileId, CaInfo, CapturedExchange, ExchangeDetail, ExchangeSummary, Finding,
     FindingStatus, HistoryFilter, IntruderResultSummary, IntruderRunId, Note, NoteParent,
-    PendingIntercept, PluginInfo, ProjectSummary, ProxyMetrics, ProxyState, RequestId, ScanRunId,
-    ScopeKind, ScopeRule, Severity, SiteMapNode, WsFrameSummary,
+    PendingIntercept, PluginInfo, ProjectSummary, ProxyMetrics, ProxyState, ReportTemplate,
+    ReportTemplateId, RequestId, ScanRunId, ScopeKind, ScopeRule, Severity, SiteMapNode,
+    WsFrameSummary,
 };
 use rustsec_configuration::{AppConfig, AppPaths, Theme};
 use rustsec_core::{CoreOps, OpOutcome, OpRequest, SubmitError};
@@ -240,6 +241,15 @@ pub(crate) struct FindingsState {
     pub(crate) selected: Option<Finding>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ReportTemplatesState {
+    pub(crate) rows: Vec<ReportTemplate>,
+    pub(crate) selected_id: Option<ReportTemplateId>,
+    pub(crate) name_input: String,
+    pub(crate) body_input: String,
+    pub(crate) error: Option<String>,
+}
+
 #[derive(Debug)]
 pub(crate) struct SettingsDraft {
     pub(crate) config: AppConfig,
@@ -286,6 +296,7 @@ pub struct SuiteApp {
     pub(crate) intruder: IntruderState,
     pub(crate) target: TargetState,
     pub(crate) findings: FindingsState,
+    pub(crate) report_templates: ReportTemplatesState,
     pub(crate) exchange_notes: Vec<Note>,
     pub(crate) finding_notes: Vec<Note>,
     pub(crate) notes_loaded_for: Option<NoteParent>,
@@ -337,6 +348,7 @@ impl SuiteApp {
             intruder: IntruderState::default(),
             target: TargetState::default(),
             findings: FindingsState::default(),
+            report_templates: ReportTemplatesState::default(),
             exchange_notes: Vec::new(),
             finding_notes: Vec::new(),
             notes_loaded_for: None,
@@ -470,6 +482,7 @@ impl SuiteApp {
         self.intruder = IntruderState::default();
         self.target = TargetState::default();
         self.findings = FindingsState::default();
+        self.report_templates = ReportTemplatesState::default();
         self.exchange_notes.clear();
         self.finding_notes.clear();
         self.notes_loaded_for = None;
@@ -533,6 +546,16 @@ impl SuiteApp {
         }
     }
 
+    fn prune_report_template_selection(&mut self) {
+        if self
+            .report_templates
+            .selected_id
+            .is_some_and(|id| !self.report_templates.rows.iter().any(|row| row.id == id))
+        {
+            self.report_templates.selected_id = None;
+        }
+    }
+
     pub(crate) fn copy_repeater_to_intruder(&mut self) {
         self.intruder.scheme_https = self.repeater.scheme_https;
         self.intruder.host.clone_from(&self.repeater.host);
@@ -557,11 +580,15 @@ impl SuiteApp {
 
     pub(crate) fn open_findings(&mut self) {
         self.screen = Screen::Findings;
+        self.report_templates.error = None;
         if let Some(project) = self.open_project.clone() {
             self.submit(OpRequest::ListFindings {
                 project_id: project.id,
                 severity: self.findings.severity_filter,
                 status: self.findings.status_filter,
+            });
+            self.submit(OpRequest::ListReportTemplates {
+                project_id: project.id,
             });
         }
     }
@@ -1146,6 +1173,37 @@ impl SuiteApp {
                     self.ws_loaded_for = Some(exchange_id);
                 }
             }
+            OpOutcome::ReportTemplates { project_id, rows } => {
+                if self.is_active_project(project_id) {
+                    self.report_templates.rows = rows;
+                    self.prune_report_template_selection();
+                }
+            }
+            OpOutcome::ReportTemplateAdded {
+                project_id,
+                template,
+            } => {
+                if self.is_active_project(project_id) {
+                    self.report_templates.selected_id = Some(template.id);
+                    self.report_templates.rows.push(template);
+                    self.report_templates.name_input.clear();
+                    self.report_templates.body_input.clear();
+                    self.report_templates.error = None;
+                    self.set_success("Report template added");
+                }
+            }
+            OpOutcome::ReportTemplateDeleted {
+                project_id,
+                template_id,
+            } => {
+                if self.is_active_project(project_id) {
+                    self.report_templates
+                        .rows
+                        .retain(|template| template.id != template_id);
+                    self.prune_report_template_selection();
+                    self.set_success("Report template deleted");
+                }
+            }
             OpOutcome::ReportGenerated {
                 project_id,
                 path,
@@ -1186,6 +1244,9 @@ impl SuiteApp {
                 }
                 if self.screen == Screen::Auth {
                     self.auth.error = Some(message.clone());
+                }
+                if self.screen == Screen::Findings {
+                    self.report_templates.error = Some(message.clone());
                 }
                 self.set_error(message);
             }
@@ -2104,5 +2165,92 @@ mod tests {
             plugin_id: info.id,
         });
         assert!(app.plugins.is_empty(), "plugin should be removed");
+    }
+
+    #[test]
+    fn report_template_outcomes_update_list_selection_and_errors() {
+        let (_dir, mut app) = app();
+        let project = project("demo");
+        app.handle_outcome(OpOutcome::Opened {
+            project: project.clone(),
+        });
+        let first = rustsec_common::ReportTemplate {
+            id: rustsec_common::ReportTemplateId::generate(),
+            name: "Client".into(),
+            body: "<p>{{findings}}</p>".into(),
+            created_at: Utc::now(),
+        };
+        let second = rustsec_common::ReportTemplate {
+            id: rustsec_common::ReportTemplateId::generate(),
+            name: "Internal".into(),
+            body: "<h1>{{project_name}}</h1>{{findings}}".into(),
+            created_at: Utc::now(),
+        };
+
+        app.report_templates.selected_id = Some(first.id);
+        app.handle_outcome(OpOutcome::ReportTemplates {
+            project_id: project.id,
+            rows: vec![first.clone()],
+        });
+        assert_eq!(app.report_templates.rows, vec![first.clone()]);
+        assert_eq!(app.report_templates.selected_id, Some(first.id));
+
+        app.report_templates.name_input = "Internal".into();
+        app.report_templates.body_input = second.body.clone();
+        app.handle_outcome(OpOutcome::ReportTemplateAdded {
+            project_id: project.id,
+            template: second.clone(),
+        });
+        assert_eq!(app.report_templates.rows.len(), 2);
+        assert!(app.report_templates.rows.contains(&second));
+        assert_eq!(app.report_templates.selected_id, Some(second.id));
+        assert_eq!(app.report_templates.name_input, "");
+        assert_eq!(app.report_templates.body_input, "");
+        assert!(app.report_templates.error.is_none());
+
+        app.screen = Screen::Findings;
+        app.handle_outcome(OpOutcome::Failed {
+            message: "bad template".into(),
+        });
+        assert_eq!(app.report_templates.error.as_deref(), Some("bad template"));
+
+        app.handle_outcome(OpOutcome::ReportTemplateDeleted {
+            project_id: project.id,
+            template_id: second.id,
+        });
+        assert_eq!(app.report_templates.rows, vec![first]);
+        assert_eq!(app.report_templates.selected_id, None);
+    }
+
+    #[test]
+    fn project_close_clears_report_template_state() {
+        let (_dir, mut app) = app();
+        let project = project("demo");
+        app.handle_outcome(OpOutcome::Opened {
+            project: project.clone(),
+        });
+        app.report_templates.rows = vec![rustsec_common::ReportTemplate {
+            id: rustsec_common::ReportTemplateId::generate(),
+            name: "Client".into(),
+            body: "<p>{{findings}}</p>".into(),
+            created_at: Utc::now(),
+        }];
+        app.report_templates.selected_id = Some(app.report_templates.rows[0].id);
+        app.report_templates.name_input = "draft".into();
+        app.report_templates.body_input = "draft".into();
+        app.report_templates.error = Some("draft error".into());
+
+        app.handle_outcome(OpOutcome::Closed {
+            project_id: project.id,
+        });
+
+        assert!(
+            app.report_templates.rows.is_empty(),
+            "report templates should be cleared"
+        );
+        assert!(app.report_templates.selected_id.is_none());
+        assert_eq!(app.report_templates.name_input, "");
+        assert_eq!(app.report_templates.body_input, "");
+        assert!(app.report_templates.error.is_none());
     }
 }

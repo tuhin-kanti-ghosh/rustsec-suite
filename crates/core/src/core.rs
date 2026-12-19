@@ -9,12 +9,13 @@ use chrono::Utc;
 use rustsec_common::{
     AuthProfile, AuthProfileId, BodyRef, CaInfo, CapturedExchange, DirectRequest, ExchangeDetail,
     ExchangeSummary, Finding, FindingId, FindingStatus, HeaderField, HistoryFilter,
-    InterceptAction, MAX_AUTH_PROFILES, NewProject, Note, NoteId, NoteParent, PendingIntercept,
-    PluginHook, PluginId, PluginInfo, ProjectId, ProjectSummary, ProxyMetrics, ProxyState,
-    RequestId, ScanMode, ScanRun, ScanRunId, ScanRunStatus, ScopeKind, ScopePolicy, ScopeRule,
-    ScopeSpec, Severity, SiteMapNode, apply_auth_headers, create_private_dir, ensure_private_dir,
-    normalize_auth_profile_name, normalize_description, normalize_project_name, slugify,
-    validate_auth_profile_headers,
+    InterceptAction, MAX_AUTH_PROFILES, MAX_REPORT_TEMPLATES, NewProject, Note, NoteId, NoteParent,
+    PendingIntercept, PluginHook, PluginId, PluginInfo, ProjectId, ProjectSummary, ProxyMetrics,
+    ProxyState, ReportTemplate, ReportTemplateId, RequestId, ScanMode, ScanRun, ScanRunId,
+    ScanRunStatus, ScopeKind, ScopePolicy, ScopeRule, ScopeSpec, Severity, SiteMapNode,
+    apply_auth_headers, create_private_dir, ensure_private_dir, normalize_auth_profile_name,
+    normalize_description, normalize_project_name, normalize_report_template_name, slugify,
+    validate_auth_profile_headers, validate_report_template_body,
 };
 use rustsec_configuration::{AppConfig, AppPaths};
 use rustsec_event_system::{AppEvent, EventBus};
@@ -832,9 +833,20 @@ impl SuiteCore {
         &self,
         project_id: ProjectId,
         include_false_positives: bool,
+        template_id: Option<ReportTemplateId>,
     ) -> Result<(std::path::PathBuf, usize), CoreError> {
         let summary = self.active_summary(project_id)?;
         let store = self.active_store(project_id)?;
+        let template = match template_id {
+            Some(id) => Some(
+                store
+                    .report_template(id)
+                    .await?
+                    .ok_or_else(|| CoreError::InvalidRequest("report template not found".into()))?
+                    .body,
+            ),
+            None => None,
+        };
         let scope_rules = store.list_scope_rules().await?;
         let findings = store.list_findings(None, None).await?;
         let runs = store.list_scan_runs(20).await?;
@@ -850,6 +862,7 @@ impl SuiteCore {
             &findings,
             &runs,
             include_false_positives,
+            template.as_deref(),
         );
         let project_dir = summary
             .path
@@ -870,6 +883,64 @@ impl SuiteCore {
     ) -> Result<Vec<rustsec_common::WsFrameSummary>, CoreError> {
         let store = self.active_store(project_id)?;
         Ok(store.list_ws_frames(exchange_id).await?)
+    }
+
+    pub async fn list_report_templates(
+        &self,
+        project_id: ProjectId,
+    ) -> Result<Vec<ReportTemplate>, CoreError> {
+        let store = self.active_store(project_id)?;
+        Ok(store.list_report_templates().await?)
+    }
+
+    pub async fn add_report_template(
+        &self,
+        project_id: ProjectId,
+        name: &str,
+        body: String,
+    ) -> Result<ReportTemplate, CoreError> {
+        let name = normalize_report_template_name(name)
+            .map_err(|error| CoreError::InvalidRequest(error.to_string()))?;
+        validate_report_template_body(&body)
+            .map_err(|error| CoreError::InvalidRequest(error.to_string()))?;
+        let store = self.active_store(project_id)?;
+        if store.list_report_templates().await?.len() >= MAX_REPORT_TEMPLATES {
+            return Err(CoreError::InvalidRequest(format!(
+                "report template limit reached (maximum {MAX_REPORT_TEMPLATES})"
+            )));
+        }
+        let created_at = chrono::DateTime::from_timestamp_millis(Utc::now().timestamp_millis())
+            .unwrap_or_else(Utc::now);
+        let template = ReportTemplate {
+            id: ReportTemplateId::generate(),
+            name,
+            body,
+            created_at,
+        };
+        store
+            .insert_report_template(&template)
+            .await
+            .map_err(|error| match error {
+                rustsec_storage::StorageError::Duplicate { .. } => CoreError::InvalidRequest(
+                    "a report template with that name already exists".into(),
+                ),
+                other => other.into(),
+            })?;
+        Ok(template)
+    }
+
+    pub async fn delete_report_template(
+        &self,
+        project_id: ProjectId,
+        template_id: ReportTemplateId,
+    ) -> Result<(), CoreError> {
+        let store = self.active_store(project_id)?;
+        if !store.delete_report_template(template_id).await? {
+            return Err(CoreError::InvalidRequest(
+                "report template not found".into(),
+            ));
+        }
+        Ok(())
     }
 
     pub async fn list_plugins(&self, project_id: ProjectId) -> Result<Vec<PluginInfo>, CoreError> {

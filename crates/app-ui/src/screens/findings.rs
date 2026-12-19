@@ -1,10 +1,22 @@
 //! Findings: triage list for scanner results.
 
 use egui::{Align, Layout, RichText};
-use rustsec_common::{Finding, FindingStatus, Severity};
+use rustsec_common::{
+    DEFAULT_REPORT_TEMPLATE, Finding, FindingStatus, REPORT_TEMPLATE_PLACEHOLDERS, Severity,
+    normalize_report_template_name, validate_report_template_body,
+};
 use rustsec_core::OpRequest;
 
 use crate::{SuiteApp, theme, widgets};
+
+pub(crate) fn validate_report_template_input(
+    name: &str,
+    body: &str,
+) -> Result<(String, String), String> {
+    let name = normalize_report_template_name(name).map_err(|error| error.to_string())?;
+    validate_report_template_body(body).map_err(|error| error.to_string())?;
+    Ok((name, body.to_owned()))
+}
 
 fn severity_color(severity: Severity, ui: &egui::Ui) -> egui::Color32 {
     match severity {
@@ -93,7 +105,34 @@ impl SuiteApp {
                 }
                 ui.add_space(10.0);
                 widgets::card(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let selected_label = self
+                            .report_templates
+                            .selected_id
+                            .and_then(|id| {
+                                self.report_templates
+                                    .rows
+                                    .iter()
+                                    .find(|template| template.id == id)
+                            })
+                            .map_or_else(|| "Built-in layout".to_owned(), |t| t.name.clone());
+                        ui.label("Template");
+                        egui::ComboBox::from_id_salt("findings_report_template")
+                            .selected_text(selected_label)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut self.report_templates.selected_id,
+                                    None,
+                                    "Built-in layout",
+                                );
+                                for template in &self.report_templates.rows {
+                                    ui.selectable_value(
+                                        &mut self.report_templates.selected_id,
+                                        Some(template.id),
+                                        &template.name,
+                                    );
+                                }
+                            });
                         let mut include_fp = self.include_false_positives;
                         if ui
                             .checkbox(&mut include_fp, "Include false positives")
@@ -102,9 +141,11 @@ impl SuiteApp {
                             self.include_false_positives = include_fp;
                         }
                         if widgets::primary_button(ui, "Export report").clicked() {
+                            self.report_templates.error = None;
                             self.submit(OpRequest::GenerateReport {
                                 project_id: project.id,
                                 include_false_positives: self.include_false_positives,
+                                template_id: self.report_templates.selected_id,
                             });
                         }
                     });
@@ -112,6 +153,105 @@ impl SuiteApp {
                         ui,
                         "Writes a self-contained HTML report into the project reports/ directory.",
                     );
+                });
+                ui.add_space(10.0);
+
+                widgets::card(ui, |ui| {
+                    egui::CollapsingHeader::new(
+                        RichText::new(format!(
+                            "Report templates ({})",
+                            self.report_templates.rows.len()
+                        ))
+                        .strong(),
+                    )
+                    .id_salt("findings_report_templates")
+                    .default_open(!self.report_templates.rows.is_empty())
+                    .show(ui, |ui| {
+                        widgets::muted(
+                            ui,
+                            "Templates are raw HTML saved with this project. Placeholders are replaced at export with escaped data; {{findings}} is required.",
+                        );
+                        let placeholders = REPORT_TEMPLATE_PLACEHOLDERS
+                            .iter()
+                            .map(|name| format!("{{{{{name}}}}}"))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        widgets::mono_muted(ui, format!("Placeholders: {placeholders}"));
+                        ui.add_space(6.0);
+                        let mut delete_id = None;
+                        if self.report_templates.rows.is_empty() {
+                            widgets::mono_muted(ui, "No custom templates yet.");
+                        } else {
+                            for template in &self.report_templates.rows {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(&template.name).strong().small());
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if ui.button("Delete").clicked() {
+                                            delete_id = Some(template.id);
+                                        }
+                                    });
+                                });
+                            }
+                        }
+                        if let Some(template_id) = delete_id {
+                            self.submit(OpRequest::DeleteReportTemplate {
+                                project_id: project.id,
+                                template_id,
+                            });
+                        }
+                        ui.add_space(8.0);
+                        ui.label(RichText::new("Add template").strong());
+                        ui.label("Name");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.report_templates.name_input)
+                                .hint_text("e.g. Client-facing summary")
+                                .desired_width(320.0),
+                        );
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label("HTML template");
+                            if ui.button("Load built-in layout").clicked() {
+                                DEFAULT_REPORT_TEMPLATE
+                                    .clone_into(&mut self.report_templates.body_input);
+                            }
+                        });
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.report_templates.body_input)
+                                .hint_text("<!DOCTYPE html> ... {{findings}} ...")
+                                .desired_rows(6)
+                                .desired_width(f32::INFINITY)
+                                .font(egui::FontId::monospace(12.0)),
+                        );
+                        if let Some(error) = &self.report_templates.error {
+                            ui.colored_label(theme::ERROR, error);
+                        }
+                        ui.add_space(6.0);
+                        let can_add = self.pending == 0
+                            && !self.report_templates.name_input.trim().is_empty()
+                            && !self.report_templates.body_input.trim().is_empty();
+                        if ui
+                            .add_enabled(
+                                can_add,
+                                widgets::primary_button_widget(ui, "Add template"),
+                            )
+                            .clicked()
+                        {
+                            match validate_report_template_input(
+                                &self.report_templates.name_input,
+                                &self.report_templates.body_input,
+                            ) {
+                                Ok((name, body)) => {
+                                    self.report_templates.error = None;
+                                    self.submit(OpRequest::AddReportTemplate {
+                                        project_id: project.id,
+                                        name,
+                                        body,
+                                    });
+                                }
+                                Err(error) => self.report_templates.error = Some(error),
+                            }
+                        }
+                    });
                 });
                 ui.add_space(10.0);
 
@@ -271,5 +411,39 @@ fn severity_label(severity: Severity) -> &'static str {
         Severity::Low => "LOW",
         Severity::Medium => "MED",
         Severity::High => "HIGH",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn report_template_input_is_validated_before_submit() {
+        let (name, body) =
+            validate_report_template_input("  Client audit  ", " <p>{{findings}}</p> ").unwrap();
+        assert_eq!(name, "Client audit");
+        assert_eq!(body, " <p>{{findings}}</p> ");
+
+        assert!(
+            validate_report_template_input("", "<p>{{findings}}</p>")
+                .unwrap_err()
+                .contains("name")
+        );
+        assert!(
+            validate_report_template_input("x", "   ")
+                .unwrap_err()
+                .contains("body")
+        );
+        assert!(
+            validate_report_template_input("x", "<p>{{secret}}</p>")
+                .unwrap_err()
+                .contains("unknown placeholder")
+        );
+        assert!(
+            validate_report_template_input("x", "<p>static</p>")
+                .unwrap_err()
+                .contains("findings")
+        );
     }
 }

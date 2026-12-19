@@ -43,8 +43,9 @@ RustSec Suite sits between your browser or CLI tool and the target:
   (reflection, CORS, TRACE). Findings are deduped and can be triaged as open,
   acknowledged, or false positive, with links to evidence exchanges.
 - **Reports.** One-click HTML export (scope, findings, scan history) into the
-  project's `reports/` directory. Evidence snippets only; false positives excluded
-  by default.
+  project's `reports/` directory, using the built-in layout or a saved custom
+  HTML template. Placeholders are filled with escaped project data in one pass;
+  evidence snippets only, false positives excluded by default.
 - **WebSocket capture.** The 101 handshake is recorded as an exchange and frame
   metadata (direction, opcode, length, masking) is stored. Payloads are not.
 - **Plugins.** Per-project WASM modules run under Wasmtime with no filesystem,
@@ -70,6 +71,8 @@ HTTP/1.1 and plain HTTP reuses idle upstream connections to the same origin
 one upstream TLS connection and close the client connection when the origin
 closes it. Clients that pin certificates or
 require mTLS cannot be intercepted; those connections fail with a recorded error.
+Report templates are raw HTML with fixed placeholders; there is no PDF export or
+scheduled reporting.
 
 ## Install
 

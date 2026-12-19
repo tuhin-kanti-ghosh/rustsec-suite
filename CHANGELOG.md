@@ -8,6 +8,13 @@ versioning.
 
 ### Added
 
+- Report templates: per-project named HTML templates (migration `0010`) with
+  fixed placeholders (`project_name`, `generated_at`, `disclaimer`, `scope`,
+  `findings`, `scan_runs`). `{{findings}}` is required; bodies are validated on
+  create (size, known placeholders), values are HTML-escaped and substituted in
+  one pass so placeholder text inside evidence is not expanded. The built-in
+  layout remains the default; templates can be added, selected for export, and
+  deleted on the Findings screen (up to 32 per project).
 - Auth profiles: named reusable header sets stored per project (migration
   `0009`) and selectable in Repeater and Intruder. Profile headers are applied
   at send time after Repeater header plugins, replace same-named request headers
