@@ -8,6 +8,13 @@ versioning.
 
 ### Added
 
+- Saved Repeater requests and Intruder attack presets: named per-project
+  configurations stored by migration `0013` (`saved_requests`,
+  `intruder_attacks`), capped at 64 of each per project. A saved request keeps
+  the structured request (including raw header bytes and binary bodies); a
+  preset keeps the template, mode, payload sets, and optional auth profile.
+  The Repeater and Intruder screens save, load, and delete entries, and an
+  auth-profile reference is cleared when that profile is deleted.
 - Intruder attack modes: Sniper (one `{{payload}}` marker, one payload set),
   Battering ram (one payload set replacing every marker), Pitchfork (one payload
   set per marker, advanced in lockstep and stopped at the shortest set), and

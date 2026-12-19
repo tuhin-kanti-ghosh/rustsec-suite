@@ -49,6 +49,14 @@ Intruder runs are user-initiated payload fuzzing against in-scope targets.
 - Payload sets, attempted payload tuples, and run modes are stored in the
   project database (same plaintext-at-rest posture as captures).
 
+## Saved requests and attack presets
+
+Saved Repeater requests and Intruder attack presets are plaintext project data,
+like captures. They can contain credentials in headers or bodies, and presets
+also store payload lists; protect project directories accordingly. Deleting an
+auth profile clears the reference from saved items but does not rewrite their
+stored headers or bodies.
+
 ## Phase 6 posture
 
 Scanner findings are observations, not verdicts: evidence text states exactly

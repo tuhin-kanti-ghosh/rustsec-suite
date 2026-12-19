@@ -263,6 +263,56 @@ impl FromStr for ReportTemplateId {
     }
 }
 
+/// Strongly typed identifier for one saved Repeater request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SavedRequestId(Uuid);
+
+impl SavedRequestId {
+    #[must_use]
+    pub fn generate() -> Self {
+        Self(Uuid::new_v4())
+    }
+}
+
+impl fmt::Display for SavedRequestId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl FromStr for SavedRequestId {
+    type Err = IdParseError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Ok(Self(value.parse()?))
+    }
+}
+
+/// Strongly typed identifier for one saved Intruder attack preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct IntruderAttackId(Uuid);
+
+impl IntruderAttackId {
+    #[must_use]
+    pub fn generate() -> Self {
+        Self(Uuid::new_v4())
+    }
+}
+
+impl fmt::Display for IntruderAttackId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl FromStr for IntruderAttackId {
+    type Err = IdParseError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Ok(Self(value.parse()?))
+    }
+}
+
 /// Error returned when an identifier does not parse.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("invalid id: {0}")]
@@ -296,6 +346,13 @@ mod tests {
             profile.to_string().parse::<AuthProfileId>().unwrap(),
             profile
         );
+        let saved = SavedRequestId::generate();
+        assert_eq!(saved.to_string().parse::<SavedRequestId>().unwrap(), saved);
+        let attack = IntruderAttackId::generate();
+        assert_eq!(
+            attack.to_string().parse::<IntruderAttackId>().unwrap(),
+            attack
+        );
     }
 
     #[test]
@@ -303,5 +360,7 @@ mod tests {
         assert!("not-a-uuid".parse::<RequestId>().is_err());
         assert!("not-a-uuid".parse::<ScopeRuleId>().is_err());
         assert!("not-a-uuid".parse::<AuthProfileId>().is_err());
+        assert!("not-a-uuid".parse::<SavedRequestId>().is_err());
+        assert!("not-a-uuid".parse::<IntruderAttackId>().is_err());
     }
 }

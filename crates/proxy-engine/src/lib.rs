@@ -19,7 +19,7 @@ pub use error::ProxyError;
 pub use intercept::InterceptControl;
 pub use intruder::{
     IntruderHandle, IntruderRunStatus, IntruderSpec, MARKER, MAX_PAYLOAD_SETS, MAX_PAYLOADS,
-    template_has_marker, template_marker_count,
+    template_has_marker, template_marker_count, validate_intruder_request,
 };
 pub use scan_engine::{ScannerHandle, ScannerSpec};
 pub use scanner::analyze_exchange;

@@ -26,8 +26,9 @@ RustSec Suite sits between your browser or CLI tool and the target:
   you reveal them. Captured request and response bodies larger than 1 MiB are
   written to private files under the project's `bodies/` directory and deleted
   when history is cleared or expires.
-- **Repeater.** Edit and resend any captured request, or start blank. Sends are
-  scope-checked and recorded like proxied traffic.
+- **Repeater.** Edit and resend any captured request, or start blank. Save
+  named requests per project and load them later. Sends are scope-checked and
+  recorded like proxied traffic.
 - **Auth profiles.** Save named header sets per project (for example a bearer
   token and session cookie) and select one in the Repeater or Intruder. Profile
   headers are applied at send time after header plugins and replace request
@@ -45,6 +46,8 @@ RustSec Suite sits between your browser or CLI tool and the target:
   and Cluster bomb (all combinations, capped at 5,000 attempts). Templates can
   have up to 16 markers; each set holds up to 5,000 payloads. Runs use 10
   concurrent sends, and each attempt records the payload used at every marker.
+  Save named attack presets (template, mode, payload sets, and auth profile)
+  per project and load them later.
 - **Scanner and site map.** Passive header/cookie checks and limited active probes
   (reflection, CORS, TRACE). Findings are deduped and can be triaged as open,
   acknowledged, or false positive, with links to evidence exchanges.

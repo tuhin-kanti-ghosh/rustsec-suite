@@ -9,10 +9,11 @@ use std::net::SocketAddr;
 use rustsec_common::{
     AuthProfile, AuthProfileId, CaInfo, CapturedExchange, DirectRequest, ExchangeDetail,
     ExchangeSummary, Finding, FindingId, FindingStatus, HeaderField, HistoryFilter,
-    InterceptAction, IntruderMode, IntruderResultSummary, IntruderRunId, NewProject, Note, NoteId,
-    NoteParent, PendingIntercept, PluginHook, PluginId, PluginInfo, ProjectId, ProjectSummary,
-    ProxyMetrics, ProxyState, ReportTemplate, ReportTemplateId, RequestId, ScanMode, ScanRunId,
-    ScanRunStatus, ScopeKind, ScopeRule, ScopeRuleId, Severity, SiteMapNode,
+    InterceptAction, IntruderAttack, IntruderAttackId, IntruderMode, IntruderResultSummary,
+    IntruderRunId, NewProject, Note, NoteId, NoteParent, PendingIntercept, PluginHook, PluginId,
+    PluginInfo, ProjectId, ProjectSummary, ProxyMetrics, ProxyState, ReportTemplate,
+    ReportTemplateId, RequestId, SavedRequest, SavedRequestId, ScanMode, ScanRunId, ScanRunStatus,
+    ScopeKind, ScopeRule, ScopeRuleId, Severity, SiteMapNode,
 };
 use rustsec_configuration::{AppConfig, AppPaths};
 use rustsec_event_system::EventBus;
@@ -192,6 +193,34 @@ pub enum OpRequest {
     DeleteAuthProfile {
         project_id: ProjectId,
         profile_id: AuthProfileId,
+    },
+    ListSavedRequests {
+        project_id: ProjectId,
+    },
+    AddSavedRequest {
+        project_id: ProjectId,
+        name: String,
+        request: DirectRequest,
+        auth_profile_id: Option<AuthProfileId>,
+    },
+    DeleteSavedRequest {
+        project_id: ProjectId,
+        saved_request_id: SavedRequestId,
+    },
+    ListIntruderAttacks {
+        project_id: ProjectId,
+    },
+    AddIntruderAttack {
+        project_id: ProjectId,
+        name: String,
+        template: DirectRequest,
+        mode: IntruderMode,
+        payload_sets: Vec<Vec<String>>,
+        auth_profile_id: Option<AuthProfileId>,
+    },
+    DeleteIntruderAttack {
+        project_id: ProjectId,
+        attack_id: IntruderAttackId,
     },
 }
 
@@ -389,6 +418,30 @@ pub enum OpOutcome {
     AuthProfileDeleted {
         project_id: ProjectId,
         profile_id: AuthProfileId,
+    },
+    SavedRequests {
+        project_id: ProjectId,
+        rows: Vec<SavedRequest>,
+    },
+    SavedRequestAdded {
+        project_id: ProjectId,
+        saved_request: SavedRequest,
+    },
+    SavedRequestDeleted {
+        project_id: ProjectId,
+        saved_request_id: SavedRequestId,
+    },
+    IntruderAttacks {
+        project_id: ProjectId,
+        rows: Vec<IntruderAttack>,
+    },
+    IntruderAttackAdded {
+        project_id: ProjectId,
+        attack: IntruderAttack,
+    },
+    IntruderAttackDeleted {
+        project_id: ProjectId,
+        attack_id: IntruderAttackId,
     },
     Failed {
         message: String,
@@ -910,6 +963,77 @@ async fn handle_network(core: &SuiteCore, request: OpRequest) -> OpOutcome {
             Ok(()) => OpOutcome::AuthProfileDeleted {
                 project_id,
                 profile_id,
+            },
+            Err(error) => failed(&error),
+        },
+        OpRequest::ListSavedRequests { project_id } => {
+            match core.list_saved_requests(project_id).await {
+                Ok(rows) => OpOutcome::SavedRequests { project_id, rows },
+                Err(error) => failed(&error),
+            }
+        }
+        OpRequest::AddSavedRequest {
+            project_id,
+            name,
+            request,
+            auth_profile_id,
+        } => match core
+            .add_saved_request(project_id, &name, request, auth_profile_id)
+            .await
+        {
+            Ok(saved_request) => OpOutcome::SavedRequestAdded {
+                project_id,
+                saved_request,
+            },
+            Err(error) => failed(&error),
+        },
+        OpRequest::DeleteSavedRequest {
+            project_id,
+            saved_request_id,
+        } => match core
+            .delete_saved_request(project_id, saved_request_id)
+            .await
+        {
+            Ok(()) => OpOutcome::SavedRequestDeleted {
+                project_id,
+                saved_request_id,
+            },
+            Err(error) => failed(&error),
+        },
+        OpRequest::ListIntruderAttacks { project_id } => {
+            match core.list_intruder_attacks(project_id).await {
+                Ok(rows) => OpOutcome::IntruderAttacks { project_id, rows },
+                Err(error) => failed(&error),
+            }
+        }
+        OpRequest::AddIntruderAttack {
+            project_id,
+            name,
+            template,
+            mode,
+            payload_sets,
+            auth_profile_id,
+        } => match core
+            .add_intruder_attack(
+                project_id,
+                &name,
+                template,
+                mode,
+                payload_sets,
+                auth_profile_id,
+            )
+            .await
+        {
+            Ok(attack) => OpOutcome::IntruderAttackAdded { project_id, attack },
+            Err(error) => failed(&error),
+        },
+        OpRequest::DeleteIntruderAttack {
+            project_id,
+            attack_id,
+        } => match core.delete_intruder_attack(project_id, attack_id).await {
+            Ok(()) => OpOutcome::IntruderAttackDeleted {
+                project_id,
+                attack_id,
             },
             Err(error) => failed(&error),
         },

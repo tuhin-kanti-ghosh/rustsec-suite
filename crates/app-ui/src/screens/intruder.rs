@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use egui::RichText;
-use rustsec_common::{DirectRequest, IntruderMode};
+use rustsec_common::{DirectRequest, IntruderMode, normalize_saved_item_name};
 use rustsec_core::{
     INTRUDER_MARKER, MAX_INTRUDER_PAYLOAD_SETS, MAX_INTRUDER_PAYLOADS, OpRequest,
     intruder_marker_count,
@@ -184,6 +184,9 @@ impl SuiteApp {
                     if let Some(error) = &validation_error {
                         ui.colored_label(theme::ERROR, error);
                     }
+                    if let Some(error) = &self.intruder.error {
+                        ui.colored_label(theme::ERROR, error);
+                    }
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if self.intruder.running {
@@ -203,6 +206,7 @@ impl SuiteApp {
                         {
                             self.intruder.rows.clear();
                             self.intruder.results_loaded_for = None;
+                            self.intruder.error = None;
                             self.submit(OpRequest::StartIntruder {
                                 project_id: project.id,
                                 template,
@@ -213,6 +217,8 @@ impl SuiteApp {
                         }
                     });
                 });
+                ui.add_space(10.0);
+                self.intruder_saved_panel(ui, project.id);
                 ui.add_space(10.0);
 
                 if self.intruder.run_id.is_some() {
@@ -297,6 +303,117 @@ impl SuiteApp {
                     }
                 }
             });
+    }
+
+    fn intruder_saved_panel(&mut self, ui: &mut egui::Ui, project_id: rustsec_common::ProjectId) {
+        widgets::card(ui, |ui| {
+            ui.label(RichText::new("Attack presets").strong());
+            widgets::muted(
+                ui,
+                "Store the current template, mode, payload sets, and auth profile in this project.",
+            );
+            ui.add_space(6.0);
+            let selected_label = self
+                .intruder
+                .saved_id
+                .and_then(|id| self.intruder_attacks.iter().find(|attack| attack.id == id))
+                .map_or_else(
+                    || "Select an attack preset".to_owned(),
+                    |attack| attack.name.clone(),
+                );
+            let can_use = self
+                .intruder
+                .saved_id
+                .is_some_and(|id| self.intruder_attacks.iter().any(|attack| attack.id == id));
+            let mut load_clicked = false;
+            let mut delete_clicked = false;
+            ui.horizontal(|ui| {
+                ui.label("Saved");
+                egui::ComboBox::from_id_salt("intruder_saved_attack")
+                    .selected_text(selected_label)
+                    .show_ui(ui, |ui| {
+                        if self.intruder_attacks.is_empty() {
+                            ui.label("No attack presets yet.");
+                        }
+                        for attack in &self.intruder_attacks {
+                            ui.selectable_value(
+                                &mut self.intruder.saved_id,
+                                Some(attack.id),
+                                &attack.name,
+                            );
+                        }
+                    });
+                if ui.add_enabled(can_use, egui::Button::new("Load")).clicked() {
+                    load_clicked = true;
+                }
+                if ui
+                    .add_enabled(can_use, egui::Button::new("Delete"))
+                    .clicked()
+                {
+                    delete_clicked = true;
+                }
+            });
+            let can_save = self.pending == 0
+                && self.intruder_validation_error().is_none()
+                && !self.intruder.save_name.trim().is_empty();
+            let mut save_clicked = false;
+            ui.horizontal(|ui| {
+                ui.label("Name");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.intruder.save_name)
+                        .hint_text("e.g. Login fuzz")
+                        .desired_width(260.0),
+                );
+                if ui
+                    .add_enabled(can_save, widgets::primary_button_widget(ui, "Save preset"))
+                    .clicked()
+                {
+                    save_clicked = true;
+                }
+            });
+            if save_clicked {
+                self.save_intruder_attack(project_id);
+            }
+            if load_clicked
+                && let Some(attack) = self
+                    .intruder
+                    .saved_id
+                    .and_then(|id| self.intruder_attacks.iter().find(|attack| attack.id == id))
+                    .cloned()
+            {
+                self.load_intruder_attack(&attack);
+            }
+            if delete_clicked && let Some(attack_id) = self.intruder.saved_id {
+                self.intruder.error = None;
+                self.submit(OpRequest::DeleteIntruderAttack {
+                    project_id,
+                    attack_id,
+                });
+            }
+        });
+    }
+
+    fn save_intruder_attack(&mut self, project_id: rustsec_common::ProjectId) {
+        self.intruder.error = None;
+        let name = match normalize_saved_item_name(&self.intruder.save_name) {
+            Ok(name) => name,
+            Err(error) => {
+                self.intruder.error = Some(error.to_string());
+                return;
+            }
+        };
+        let Some(template) = self.build_intruder_request() else {
+            self.intruder.error = Some("Template fields are invalid.".into());
+            return;
+        };
+        self.submit(OpRequest::AddIntruderAttack {
+            project_id,
+            name,
+            template,
+            mode: self.intruder.mode,
+            payload_sets: self.intruder.active_payload_sets(),
+            auth_profile_id: self.intruder.auth_profile_id,
+        });
     }
 
     fn intruder_payload_editors(&mut self, ui: &mut egui::Ui) {

@@ -1,6 +1,6 @@
 # RustSec Suite — Architecture Overview
 
-Status: Phases 1-16 implemented (proxy, scope, history, CONNECT, TLS interception, Repeater, Intruder, Scanner, Reporting, WebSocket, Plugins, live interception, auth profiles, upstream pooling, report templates, large-body spill, Intruder attack modes). This document describes
+Status: Phases 1-17 implemented (proxy, scope, history, CONNECT, TLS interception, Repeater, Intruder, Scanner, Reporting, WebSocket, Plugins, live interception, auth profiles, upstream pooling, report templates, large-body spill, Intruder attack modes, saved Repeater requests and Intruder attack presets). This document describes
 the target architecture and the decisions Phases 1-2 fix. Features described for later
 phases are explicitly marked as designed, not implemented.
 
@@ -275,6 +275,19 @@ the per-attempt payload tuple as JSON in `intruder_results.payloads` (migration
 `0012`); legacy rows without that column read back as one payload. Concurrency
 and cancellation behavior is unchanged.
 
+Phase 17 notes: Repeater requests and Intruder attack presets are saved per
+project in `saved_requests` and `intruder_attacks` (migration `0013`). Each row
+stores a named `DirectRequest` (scheme, host, port, method, origin-form, JSON
+headers, and the raw body) and, for presets, the mode plus JSON payload sets.
+An optional `auth_profile_id` references `auth_profiles` with
+`ON DELETE SET NULL`, so deleting a profile clears the reference without
+rewriting the saved request or template. Names are unique per table, each list
+is capped at 64, and saved headers, bodies, and payload sets are size-bounded.
+Intruder presets are validated against the same marker/mode/payload rules as a
+run before insertion. The Repeater and Intruder screens load the lists when the
+project opens and on screen entry; Repeater bodies are stored verbatim,
+including binary bytes.
+
 ## 6. TLS interception workflow (Phase 3 implemented)
 
 Phase 3 notes: `rustsec-tls` owns CA generation (`<data>/ca/`, key `0600`, never
@@ -340,7 +353,7 @@ CREATE TABLE project_metadata (
 
 The full project schema (implemented across later phases) adds `scope_rules`, `http_exchanges`,
 `http_headers`, `http_bodies`, `site_map_entries`, `findings`, `scan_runs`,
-`repeater_collections`, `intruder_attacks`, `auth_profiles`, `plugins`, `notes`, and
+`saved_requests`, `intruder_attacks`, `auth_profiles`, `plugins`, `notes`, and
 `report_templates`. Large history tables are paginated; bodies above a threshold live in
 files referenced by `http_bodies`, not in row blobs.
 

@@ -213,7 +213,7 @@ impl SuiteApp {
                         self.open_target();
                     }
                     if ui.button("Intruder").clicked() {
-                        self.screen = crate::app::Screen::Intruder;
+                        self.open_intruder();
                     }
                     if ui.button("Intercept").clicked() {
                         self.open_intercept();

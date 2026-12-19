@@ -10,6 +10,7 @@ mod plugins;
 mod pool;
 mod project;
 mod report_templates;
+mod saved;
 mod scanner_store;
 mod time;
 mod ws_frames;

@@ -74,7 +74,16 @@ fn byte_marker_count(bytes: &[u8]) -> usize {
 }
 
 fn validate_spec(spec: &IntruderSpec) -> Result<u32, String> {
-    let markers = template_marker_count(&spec.template);
+    validate_intruder_request(spec.mode, &spec.template, &spec.payload_sets)
+}
+
+/// Validates an attack template/payload shape and returns the total attempt count.
+pub fn validate_intruder_request(
+    mode: IntruderMode,
+    template: &DirectRequest,
+    payload_sets: &[Vec<String>],
+) -> Result<u32, String> {
+    let markers = template_marker_count(template);
     if markers == 0 {
         return Err(format!("template contains no {MARKER} marker"));
     }
@@ -83,7 +92,7 @@ fn validate_spec(spec: &IntruderSpec) -> Result<u32, String> {
             "template has {markers} {MARKER} markers; maximum is {MAX_PAYLOAD_SETS}"
         ));
     }
-    let required_sets = match spec.mode {
+    let required_sets = match mode {
         IntruderMode::Sniper => {
             if markers != 1 {
                 return Err(format!(
@@ -95,16 +104,15 @@ fn validate_spec(spec: &IntruderSpec) -> Result<u32, String> {
         IntruderMode::BatteringRam => 1,
         IntruderMode::Pitchfork | IntruderMode::ClusterBomb => markers,
     };
-    if spec.payload_sets.len() != required_sets {
+    if payload_sets.len() != required_sets {
         return Err(format!(
-            "{} mode requires {required_sets} payload set{} for {markers} marker{} (found {})",
-            spec.mode,
+            "{mode} mode requires {required_sets} payload set{} for {markers} marker{} (found {})",
             if required_sets == 1 { "" } else { "s" },
             if markers == 1 { "" } else { "s" },
-            spec.payload_sets.len()
+            payload_sets.len()
         ));
     }
-    for (index, set) in spec.payload_sets.iter().enumerate() {
+    for (index, set) in payload_sets.iter().enumerate() {
         if set.is_empty() {
             return Err(format!("payload set {} is empty", index + 1));
         }
@@ -115,14 +123,14 @@ fn validate_spec(spec: &IntruderSpec) -> Result<u32, String> {
             ));
         }
     }
-    let total = match spec.mode {
+    let total = match mode {
         IntruderMode::Sniper | IntruderMode::BatteringRam => {
-            spec.payload_sets.first().map_or(0, Vec::len)
+            payload_sets.first().map_or(0, Vec::len)
         }
-        IntruderMode::Pitchfork => spec.payload_sets.iter().map(Vec::len).min().unwrap_or(0),
+        IntruderMode::Pitchfork => payload_sets.iter().map(Vec::len).min().unwrap_or(0),
         IntruderMode::ClusterBomb => {
             let mut total = 1usize;
-            for set in &spec.payload_sets {
+            for set in payload_sets {
                 total = total
                     .checked_mul(set.len())
                     .filter(|product| *product <= MAX_PAYLOADS)

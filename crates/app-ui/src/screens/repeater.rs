@@ -2,7 +2,7 @@
 //! Every send is scope-checked by the core and recorded in history.
 
 use egui::RichText;
-use rustsec_common::{DirectRequest, HeaderField, ScopeStatus};
+use rustsec_common::{DirectRequest, HeaderField, ScopeStatus, normalize_saved_item_name};
 use rustsec_core::OpRequest;
 
 use crate::{
@@ -174,6 +174,9 @@ impl SuiteApp {
                     if let Some(error) = &validation_error {
                         ui.colored_label(theme::ERROR, error);
                     }
+                    if let Some(error) = &self.repeater.error {
+                        ui.colored_label(theme::ERROR, error);
+                    }
                     ui.add_space(8.0);
                     let can_send = validation_error.is_none() && self.pending == 0;
                     ui.horizontal(|ui| {
@@ -182,6 +185,7 @@ impl SuiteApp {
                             && let Some(request) = self.build_repeater_request()
                         {
                             self.repeater.result = None;
+                            self.repeater.error = None;
                             self.submit(OpRequest::SendRepeater {
                                 project_id: project.id,
                                 request,
@@ -193,16 +197,127 @@ impl SuiteApp {
                         }
                         if ui.button("Send to Intruder").clicked() {
                             self.copy_repeater_to_intruder();
-                            self.screen = crate::app::Screen::Intruder;
+                            self.open_intruder();
                         }
                     });
                 });
+                ui.add_space(10.0);
+                self.repeater_saved_panel(ui, project.id);
                 ui.add_space(10.0);
 
                 if let Some(result) = &self.repeater.result.clone() {
                     self.repeater_result(ui, result);
                 }
             });
+    }
+
+    fn repeater_saved_panel(&mut self, ui: &mut egui::Ui, project_id: rustsec_common::ProjectId) {
+        widgets::card(ui, |ui| {
+            ui.label(RichText::new("Saved requests").strong());
+            widgets::muted(
+                ui,
+                "Store the current request in this project, or load a saved one. Bodies are stored verbatim.",
+            );
+            ui.add_space(6.0);
+            let selected_label = self
+                .repeater
+                .saved_id
+                .and_then(|id| self.saved_requests.iter().find(|saved| saved.id == id))
+                .map_or_else(
+                    || "Select a saved request".to_owned(),
+                    |saved| saved.name.clone(),
+                );
+            let can_use = self
+                .repeater
+                .saved_id
+                .is_some_and(|id| self.saved_requests.iter().any(|saved| saved.id == id));
+            let mut load_clicked = false;
+            let mut delete_clicked = false;
+            ui.horizontal(|ui| {
+                ui.label("Saved");
+                egui::ComboBox::from_id_salt("repeater_saved_request")
+                    .selected_text(selected_label)
+                    .show_ui(ui, |ui| {
+                        if self.saved_requests.is_empty() {
+                            ui.label("No saved requests yet.");
+                        }
+                        for saved in &self.saved_requests {
+                            ui.selectable_value(
+                                &mut self.repeater.saved_id,
+                                Some(saved.id),
+                                &saved.name,
+                            );
+                        }
+                    });
+                if ui.add_enabled(can_use, egui::Button::new("Load")).clicked() {
+                    load_clicked = true;
+                }
+                if ui
+                    .add_enabled(can_use, egui::Button::new("Delete"))
+                    .clicked()
+                {
+                    delete_clicked = true;
+                }
+            });
+            let can_save = self.pending == 0
+                && self.repeater_validation_error().is_none()
+                && !self.repeater.save_name.trim().is_empty();
+            let mut save_clicked = false;
+            ui.horizontal(|ui| {
+                ui.label("Name");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.repeater.save_name)
+                        .hint_text("e.g. Login flow")
+                        .desired_width(260.0),
+                );
+                if ui
+                    .add_enabled(can_save, widgets::primary_button_widget(ui, "Save request"))
+                    .clicked()
+                {
+                    save_clicked = true;
+                }
+            });
+            if save_clicked {
+                self.save_repeater_request(project_id);
+            }
+            if load_clicked
+                && let Some(saved) = self
+                    .repeater
+                    .saved_id
+                    .and_then(|id| self.saved_requests.iter().find(|saved| saved.id == id))
+                    .cloned()
+            {
+                self.load_saved_request(&saved);
+            }
+            if delete_clicked && let Some(saved_request_id) = self.repeater.saved_id {
+                self.repeater.error = None;
+                self.submit(OpRequest::DeleteSavedRequest {
+                    project_id,
+                    saved_request_id,
+                });
+            }
+        });
+    }
+
+    fn save_repeater_request(&mut self, project_id: rustsec_common::ProjectId) {
+        self.repeater.error = None;
+        let name = match normalize_saved_item_name(&self.repeater.save_name) {
+            Ok(name) => name,
+            Err(error) => {
+                self.repeater.error = Some(error.to_string());
+                return;
+            }
+        };
+        let Some(request) = self.build_repeater_request() else {
+            self.repeater.error = Some("Request fields are invalid.".into());
+            return;
+        };
+        self.submit(OpRequest::AddSavedRequest {
+            project_id,
+            name,
+            request,
+            auth_profile_id: self.repeater.auth_profile_id,
+        });
     }
 
     fn repeater_validation_error(&self) -> Option<String> {

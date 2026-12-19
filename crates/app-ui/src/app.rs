@@ -6,10 +6,11 @@ use eframe::App;
 use egui::{Align, Align2, Key, Layout, RichText};
 use rustsec_common::{
     AuthProfile, AuthProfileId, CaInfo, CapturedExchange, ExchangeDetail, ExchangeSummary, Finding,
-    FindingStatus, HistoryFilter, IntruderMode, IntruderResultSummary, IntruderRunId, Note,
-    NoteParent, PendingIntercept, PluginInfo, ProjectSummary, ProxyMetrics, ProxyState,
-    ReportTemplate, ReportTemplateId, RequestId, ScanRunId, ScopeKind, ScopeRule, Severity,
-    SiteMapNode, WsFrameSummary,
+    FindingStatus, HistoryFilter, IntruderAttack, IntruderAttackId, IntruderMode,
+    IntruderResultSummary, IntruderRunId, Note, NoteParent, PendingIntercept, PluginInfo,
+    ProjectSummary, ProxyMetrics, ProxyState, ReportTemplate, ReportTemplateId, RequestId,
+    SavedRequest, SavedRequestId, ScanRunId, ScopeKind, ScopeRule, Severity, SiteMapNode,
+    WsFrameSummary,
 };
 use rustsec_configuration::{AppConfig, AppPaths, Theme};
 use rustsec_core::{CoreOps, OpOutcome, OpRequest, SubmitError};
@@ -156,6 +157,9 @@ pub(crate) struct RepeaterState {
     pub(crate) source_exchange_id: Option<rustsec_common::RequestId>,
     pub(crate) auth_profile_id: Option<AuthProfileId>,
     pub(crate) result: Option<Box<CapturedExchange>>,
+    pub(crate) saved_id: Option<SavedRequestId>,
+    pub(crate) save_name: String,
+    pub(crate) error: Option<String>,
 }
 
 impl Default for RepeaterState {
@@ -173,6 +177,9 @@ impl Default for RepeaterState {
             source_exchange_id: None,
             auth_profile_id: None,
             result: None,
+            saved_id: None,
+            save_name: String::new(),
+            error: None,
         }
     }
 }
@@ -198,6 +205,9 @@ pub(crate) struct IntruderState {
     pub(crate) status_filter: String,
     pub(crate) results_loaded_for: Option<IntruderRunId>,
     pub(crate) last_poll: Option<Instant>,
+    pub(crate) saved_id: Option<IntruderAttackId>,
+    pub(crate) save_name: String,
+    pub(crate) error: Option<String>,
 }
 
 impl Default for IntruderState {
@@ -222,6 +232,9 @@ impl Default for IntruderState {
             status_filter: String::new(),
             results_loaded_for: None,
             last_poll: None,
+            saved_id: None,
+            save_name: String::new(),
+            error: None,
         }
     }
 }
@@ -300,6 +313,8 @@ pub struct SuiteApp {
     pub(crate) target: TargetState,
     pub(crate) findings: FindingsState,
     pub(crate) report_templates: ReportTemplatesState,
+    pub(crate) saved_requests: Vec<SavedRequest>,
+    pub(crate) intruder_attacks: Vec<IntruderAttack>,
     pub(crate) exchange_notes: Vec<Note>,
     pub(crate) finding_notes: Vec<Note>,
     pub(crate) notes_loaded_for: Option<NoteParent>,
@@ -352,6 +367,8 @@ impl SuiteApp {
             target: TargetState::default(),
             findings: FindingsState::default(),
             report_templates: ReportTemplatesState::default(),
+            saved_requests: Vec::new(),
+            intruder_attacks: Vec::new(),
             exchange_notes: Vec::new(),
             finding_notes: Vec::new(),
             notes_loaded_for: None,
@@ -486,6 +503,8 @@ impl SuiteApp {
         self.target = TargetState::default();
         self.findings = FindingsState::default();
         self.report_templates = ReportTemplatesState::default();
+        self.saved_requests.clear();
+        self.intruder_attacks.clear();
         self.exchange_notes.clear();
         self.finding_notes.clear();
         self.notes_loaded_for = None;
@@ -497,46 +516,111 @@ impl SuiteApp {
         self.plugin_path_input.clear();
     }
 
+    pub(crate) fn open_intruder(&mut self) {
+        self.screen = Screen::Intruder;
+        self.intruder.error = None;
+        self.refresh_intruder_attacks();
+    }
+
+    fn refresh_saved_requests(&mut self) {
+        if let Some(project) = self.open_project.clone() {
+            self.submit(OpRequest::ListSavedRequests {
+                project_id: project.id,
+            });
+        }
+    }
+
+    fn refresh_intruder_attacks(&mut self) {
+        if let Some(project) = self.open_project.clone() {
+            self.submit(OpRequest::ListIntruderAttacks {
+                project_id: project.id,
+            });
+        }
+    }
+
+    fn known_auth_profile(&self, id: Option<AuthProfileId>) -> Option<AuthProfileId> {
+        id.filter(|id| self.auth.profiles.iter().any(|profile| profile.id == *id))
+    }
+
     pub(crate) fn open_repeater_blank(&mut self) {
         self.repeater = RepeaterState::default();
+        self.screen = Screen::Repeater;
+        self.refresh_saved_requests();
+    }
+
+    pub(crate) fn load_saved_request(&mut self, saved: &SavedRequest) {
+        let request = &saved.request;
+        let (body_text, captured_body) = body_form_fields(&request.body);
+        self.repeater = RepeaterState {
+            scheme_https: request.scheme.eq_ignore_ascii_case("https"),
+            host: request.host.clone(),
+            port_text: request.port.to_string(),
+            method: request.method.clone(),
+            path: request.origin_form.clone(),
+            headers_text: headers_form_text(&request.headers),
+            body_text,
+            captured_body,
+            source_body_truncated: false,
+            source_exchange_id: None,
+            auth_profile_id: self.known_auth_profile(saved.auth_profile_id),
+            result: None,
+            saved_id: Some(saved.id),
+            save_name: String::new(),
+            error: None,
+        };
         self.screen = Screen::Repeater;
     }
 
     pub(crate) fn load_repeater_from_exchange(&mut self, detail: &ExchangeDetail) {
         let exchange = &detail.exchange;
-        let headers_text = exchange
-            .request
-            .headers
-            .iter()
-            .map(|header| {
-                format!(
-                    "{}: {}",
-                    header.name,
-                    String::from_utf8_lossy(&header.value)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let body = &exchange.request.body.captured;
-        let (body_text, captured_body) = match std::str::from_utf8(body) {
-            Ok(text) if !text.contains('\0') => (text.to_owned(), None),
-            _ => (String::new(), Some(body.clone())),
-        };
+        let (body_text, captured_body) = body_form_fields(&exchange.request.body.captured);
         self.repeater = RepeaterState {
             scheme_https: exchange.scheme == "https",
             host: exchange.host.clone(),
             port_text: exchange.port.to_string(),
             method: exchange.request.method.clone(),
             path: exchange.request.target.clone(),
-            headers_text,
+            headers_text: headers_form_text(&exchange.request.headers),
             body_text,
             captured_body,
             source_body_truncated: exchange.request.body.truncated,
             source_exchange_id: Some(exchange.id),
             auth_profile_id: None,
             result: None,
+            saved_id: None,
+            save_name: String::new(),
+            error: None,
         };
         self.screen = Screen::Repeater;
+        self.refresh_saved_requests();
+    }
+
+    pub(crate) fn load_intruder_attack(&mut self, attack: &IntruderAttack) {
+        let Ok(body_text) = String::from_utf8(attack.template.body.clone()) else {
+            self.intruder.error =
+                Some("Saved attack template body is not valid UTF-8 text.".into());
+            return;
+        };
+        let mut payload_sets: Vec<String> = attack
+            .payload_sets
+            .iter()
+            .map(|set| set.join("\n"))
+            .collect();
+        if payload_sets.is_empty() {
+            payload_sets.push(String::new());
+        }
+        self.intruder.scheme_https = attack.template.scheme.eq_ignore_ascii_case("https");
+        self.intruder.host.clone_from(&attack.template.host);
+        self.intruder.port_text = attack.template.port.to_string();
+        self.intruder.method.clone_from(&attack.template.method);
+        self.intruder.path.clone_from(&attack.template.origin_form);
+        self.intruder.headers_text = headers_form_text(&attack.template.headers);
+        self.intruder.body_text = body_text;
+        self.intruder.mode = attack.mode;
+        self.intruder.payload_sets = payload_sets;
+        self.intruder.auth_profile_id = self.known_auth_profile(attack.auth_profile_id);
+        self.intruder.saved_id = Some(attack.id);
+        self.intruder.error = None;
     }
 
     fn prune_auth_selections(&mut self) {
@@ -556,6 +640,23 @@ impl SuiteApp {
             .is_some_and(|id| !self.report_templates.rows.iter().any(|row| row.id == id))
         {
             self.report_templates.selected_id = None;
+        }
+    }
+
+    fn prune_saved_item_selections(&mut self) {
+        if self
+            .repeater
+            .saved_id
+            .is_some_and(|id| !self.saved_requests.iter().any(|saved| saved.id == id))
+        {
+            self.repeater.saved_id = None;
+        }
+        if self
+            .intruder
+            .saved_id
+            .is_some_and(|id| !self.intruder_attacks.iter().any(|attack| attack.id == id))
+        {
+            self.intruder.saved_id = None;
         }
     }
 
@@ -836,6 +937,12 @@ impl SuiteApp {
                 self.submit(OpRequest::ListAuthProfiles {
                     project_id: opened_id,
                 });
+                self.submit(OpRequest::ListSavedRequests {
+                    project_id: opened_id,
+                });
+                self.submit(OpRequest::ListIntruderAttacks {
+                    project_id: opened_id,
+                });
                 self.dialog = Dialog::None;
             }
             OpOutcome::Renamed { project } => {
@@ -1007,6 +1114,7 @@ impl SuiteApp {
                     self.intruder.running = true;
                     self.intruder.rows.clear();
                     self.intruder.results_loaded_for = None;
+                    self.intruder.error = None;
                     self.set_success(format!("Intruder run started ({total} attempts)"));
                 }
             }
@@ -1162,8 +1270,75 @@ impl SuiteApp {
                     self.auth
                         .profiles
                         .retain(|profile| profile.id != profile_id);
+                    for saved in &mut self.saved_requests {
+                        if saved.auth_profile_id == Some(profile_id) {
+                            saved.auth_profile_id = None;
+                        }
+                    }
+                    for attack in &mut self.intruder_attacks {
+                        if attack.auth_profile_id == Some(profile_id) {
+                            attack.auth_profile_id = None;
+                        }
+                    }
                     self.prune_auth_selections();
                     self.set_success("Auth profile deleted");
+                }
+            }
+            OpOutcome::SavedRequests { project_id, rows } => {
+                if self.is_active_project(project_id) {
+                    self.saved_requests = rows;
+                    self.prune_saved_item_selections();
+                }
+            }
+            OpOutcome::SavedRequestAdded {
+                project_id,
+                saved_request,
+            } => {
+                if self.is_active_project(project_id) {
+                    self.repeater.saved_id = Some(saved_request.id);
+                    self.saved_requests.push(saved_request);
+                    self.repeater.save_name.clear();
+                    self.repeater.error = None;
+                    self.set_success("Saved request added");
+                }
+            }
+            OpOutcome::SavedRequestDeleted {
+                project_id,
+                saved_request_id,
+            } => {
+                if self.is_active_project(project_id) {
+                    self.saved_requests
+                        .retain(|saved| saved.id != saved_request_id);
+                    self.prune_saved_item_selections();
+                    self.repeater.error = None;
+                    self.set_success("Saved request deleted");
+                }
+            }
+            OpOutcome::IntruderAttacks { project_id, rows } => {
+                if self.is_active_project(project_id) {
+                    self.intruder_attacks = rows;
+                    self.prune_saved_item_selections();
+                }
+            }
+            OpOutcome::IntruderAttackAdded { project_id, attack } => {
+                if self.is_active_project(project_id) {
+                    self.intruder.saved_id = Some(attack.id);
+                    self.intruder_attacks.push(attack);
+                    self.intruder.save_name.clear();
+                    self.intruder.error = None;
+                    self.set_success("Intruder attack preset added");
+                }
+            }
+            OpOutcome::IntruderAttackDeleted {
+                project_id,
+                attack_id,
+            } => {
+                if self.is_active_project(project_id) {
+                    self.intruder_attacks
+                        .retain(|attack| attack.id != attack_id);
+                    self.prune_saved_item_selections();
+                    self.intruder.error = None;
+                    self.set_success("Intruder attack preset deleted");
                 }
             }
             OpOutcome::WsFrames {
@@ -1221,6 +1396,7 @@ impl SuiteApp {
             }
             OpOutcome::RepeaterSent { exchange, .. } => {
                 self.repeater.result = Some(exchange);
+                self.repeater.error = None;
                 self.set_success("Repeater request sent");
             }
             OpOutcome::HistoryCleared {
@@ -1250,6 +1426,12 @@ impl SuiteApp {
                 }
                 if self.screen == Screen::Findings {
                     self.report_templates.error = Some(message.clone());
+                }
+                if self.screen == Screen::Repeater {
+                    self.repeater.error = Some(message.clone());
+                }
+                if self.screen == Screen::Intruder {
+                    self.intruder.error = Some(message.clone());
                 }
                 self.set_error(message);
             }
@@ -1582,6 +1764,27 @@ impl App for SuiteApp {
                 ctx.request_repaint_after(remaining.max(Duration::from_millis(50)));
             }
         }
+    }
+}
+
+fn headers_form_text(headers: &[rustsec_common::HeaderField]) -> String {
+    headers
+        .iter()
+        .map(|header| {
+            format!(
+                "{}: {}",
+                header.name,
+                String::from_utf8_lossy(&header.value)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn body_form_fields(body: &[u8]) -> (String, Option<Vec<u8>>) {
+    match std::str::from_utf8(body) {
+        Ok(text) if !text.contains('\0') => (text.to_owned(), None),
+        _ => (String::new(), Some(body.to_vec())),
     }
 }
 
@@ -2255,5 +2458,295 @@ mod tests {
         assert_eq!(app.report_templates.name_input, "");
         assert_eq!(app.report_templates.body_input, "");
         assert!(app.report_templates.error.is_none());
+    }
+
+    fn saved_request(
+        name: &str,
+        body: Vec<u8>,
+        auth_profile_id: Option<AuthProfileId>,
+    ) -> rustsec_common::SavedRequest {
+        rustsec_common::SavedRequest {
+            id: rustsec_common::SavedRequestId::generate(),
+            name: name.into(),
+            request: rustsec_common::DirectRequest {
+                scheme: "https".into(),
+                host: "api.example.com".into(),
+                port: 8443,
+                method: "POST".into(),
+                origin_form: "/login".into(),
+                headers: vec![rustsec_common::HeaderField {
+                    name: "X-Test".into(),
+                    value: b"one".to_vec(),
+                }],
+                body,
+            },
+            auth_profile_id,
+            created_at: Utc::now(),
+        }
+    }
+
+    fn intruder_attack(
+        name: &str,
+        auth_profile_id: Option<AuthProfileId>,
+    ) -> rustsec_common::IntruderAttack {
+        rustsec_common::IntruderAttack {
+            id: rustsec_common::IntruderAttackId::generate(),
+            name: name.into(),
+            template: rustsec_common::DirectRequest {
+                scheme: "https".into(),
+                host: "api.example.com".into(),
+                port: 8443,
+                method: "POST".into(),
+                origin_form: "/item/{{payload}}".into(),
+                headers: vec![rustsec_common::HeaderField {
+                    name: "X-Test".into(),
+                    value: b"one".to_vec(),
+                }],
+                body: b"name={{payload}}".to_vec(),
+            },
+            mode: rustsec_common::IntruderMode::Sniper,
+            payload_sets: vec![vec!["alice".into(), "bob".into()]],
+            auth_profile_id,
+            created_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn saved_request_outcomes_update_list_selection_and_errors() {
+        let (_dir, mut app) = app();
+        let project = project("demo");
+        app.handle_outcome(OpOutcome::Opened {
+            project: project.clone(),
+        });
+        let first = saved_request("login", b"hello".to_vec(), None);
+        app.repeater.save_name = "draft".into();
+        app.handle_outcome(OpOutcome::SavedRequests {
+            project_id: project.id,
+            rows: vec![first.clone()],
+        });
+        assert_eq!(app.saved_requests, vec![first.clone()]);
+
+        let second = saved_request("search", b"world".to_vec(), None);
+        app.repeater.save_name = "search".into();
+        app.repeater.error = Some("old error".into());
+        app.handle_outcome(OpOutcome::SavedRequestAdded {
+            project_id: project.id,
+            saved_request: second.clone(),
+        });
+        assert_eq!(app.saved_requests.len(), 2);
+        assert!(app.saved_requests.contains(&second));
+        assert_eq!(app.repeater.saved_id, Some(second.id));
+        assert_eq!(app.repeater.save_name, "");
+        assert!(app.repeater.error.is_none());
+        assert_eq!(app.status.kind, StatusKind::Success);
+
+        app.screen = Screen::Repeater;
+        app.handle_outcome(OpOutcome::Failed {
+            message: "a saved request with that name already exists".into(),
+        });
+        assert_eq!(
+            app.repeater.error.as_deref(),
+            Some("a saved request with that name already exists")
+        );
+
+        app.handle_outcome(OpOutcome::SavedRequestDeleted {
+            project_id: project.id,
+            saved_request_id: second.id,
+        });
+        assert_eq!(app.saved_requests, vec![first.clone()]);
+        assert_eq!(app.repeater.saved_id, None);
+
+        app.repeater.saved_id = Some(second.id);
+        app.handle_outcome(OpOutcome::SavedRequests {
+            project_id: project.id,
+            rows: vec![first],
+        });
+        assert_eq!(app.repeater.saved_id, None);
+    }
+
+    #[test]
+    fn intruder_attack_outcomes_update_list_selection_and_errors() {
+        let (_dir, mut app) = app();
+        let project = project("demo");
+        app.handle_outcome(OpOutcome::Opened {
+            project: project.clone(),
+        });
+        let first = intruder_attack("cors", None);
+        app.intruder.save_name = "draft".into();
+        app.handle_outcome(OpOutcome::IntruderAttacks {
+            project_id: project.id,
+            rows: vec![first.clone()],
+        });
+        assert_eq!(app.intruder_attacks, vec![first.clone()]);
+
+        let second = intruder_attack("login", None);
+        app.intruder.save_name = "login".into();
+        app.intruder.error = Some("old error".into());
+        app.handle_outcome(OpOutcome::IntruderAttackAdded {
+            project_id: project.id,
+            attack: second.clone(),
+        });
+        assert_eq!(app.intruder_attacks.len(), 2);
+        assert!(app.intruder_attacks.contains(&second));
+        assert_eq!(app.intruder.saved_id, Some(second.id));
+        assert_eq!(app.intruder.save_name, "");
+        assert!(app.intruder.error.is_none());
+        assert_eq!(app.status.kind, StatusKind::Success);
+
+        app.screen = Screen::Intruder;
+        app.handle_outcome(OpOutcome::Failed {
+            message: "an intruder attack with that name already exists".into(),
+        });
+        assert_eq!(
+            app.intruder.error.as_deref(),
+            Some("an intruder attack with that name already exists")
+        );
+
+        app.handle_outcome(OpOutcome::IntruderAttackDeleted {
+            project_id: project.id,
+            attack_id: second.id,
+        });
+        assert_eq!(app.intruder_attacks, vec![first.clone()]);
+        assert_eq!(app.intruder.saved_id, None);
+
+        app.intruder.saved_id = Some(second.id);
+        app.handle_outcome(OpOutcome::IntruderAttacks {
+            project_id: project.id,
+            rows: vec![first],
+        });
+        assert_eq!(app.intruder.saved_id, None);
+    }
+
+    #[test]
+    fn deleting_an_auth_profile_clears_saved_references() {
+        let (_dir, mut app) = app();
+        let project = project("demo");
+        app.handle_outcome(OpOutcome::Opened {
+            project: project.clone(),
+        });
+        let profile_id = AuthProfileId::generate();
+        let mut saved = saved_request("login", b"hello".to_vec(), Some(profile_id));
+        let saved_id = saved.id;
+        saved.auth_profile_id = Some(profile_id);
+        let attack = intruder_attack("fuzz", Some(profile_id));
+        let attack_id = attack.id;
+        app.saved_requests = vec![saved];
+        app.intruder_attacks = vec![attack];
+        app.repeater.auth_profile_id = Some(profile_id);
+        app.intruder.auth_profile_id = Some(profile_id);
+        app.repeater.saved_id = Some(saved_id);
+        app.intruder.saved_id = Some(attack_id);
+
+        app.handle_outcome(OpOutcome::AuthProfileDeleted {
+            project_id: project.id,
+            profile_id,
+        });
+
+        assert!(app.saved_requests[0].auth_profile_id.is_none());
+        assert!(app.intruder_attacks[0].auth_profile_id.is_none());
+        assert!(app.repeater.auth_profile_id.is_none());
+        assert!(app.intruder.auth_profile_id.is_none());
+    }
+
+    #[test]
+    fn project_close_clears_saved_item_state() {
+        let (_dir, mut app) = app();
+        let project = project("demo");
+        app.handle_outcome(OpOutcome::Opened {
+            project: project.clone(),
+        });
+        let saved = saved_request("login", b"hello".to_vec(), None);
+        let attack = intruder_attack("fuzz", None);
+        app.saved_requests = vec![saved];
+        app.intruder_attacks = vec![attack];
+        app.repeater.saved_id = Some(app.saved_requests[0].id);
+        app.repeater.save_name = "draft".into();
+        app.repeater.error = Some("error".into());
+        app.intruder.saved_id = Some(app.intruder_attacks[0].id);
+        app.intruder.save_name = "draft".into();
+        app.intruder.error = Some("error".into());
+
+        app.handle_outcome(OpOutcome::Closed {
+            project_id: project.id,
+        });
+
+        assert_eq!(
+            app.saved_requests,
+            Vec::new(),
+            "saved requests should be cleared"
+        );
+        assert_eq!(
+            app.intruder_attacks,
+            Vec::new(),
+            "attack presets should be cleared"
+        );
+        assert!(app.repeater.saved_id.is_none());
+        assert_eq!(app.repeater.save_name, "");
+        assert!(app.repeater.error.is_none());
+        assert!(app.intruder.saved_id.is_none());
+        assert_eq!(app.intruder.save_name, "");
+        assert!(app.intruder.error.is_none());
+    }
+
+    #[test]
+    fn loading_saved_items_fills_the_forms() {
+        let (_dir, mut app) = app();
+        let profile = AuthProfile {
+            id: AuthProfileId::generate(),
+            name: "staging".into(),
+            headers: Vec::new(),
+            created_at: Utc::now(),
+        };
+        app.auth.profiles = vec![profile.clone()];
+
+        let binary = saved_request("binary", vec![0x00, 0xff], Some(profile.id));
+        app.load_saved_request(&binary);
+        assert_eq!(app.repeater.saved_id, Some(binary.id));
+        assert!(app.repeater.scheme_https);
+        assert_eq!(app.repeater.host, "api.example.com");
+        assert_eq!(app.repeater.port_text, "8443");
+        assert_eq!(app.repeater.method, "POST");
+        assert_eq!(app.repeater.path, "/login");
+        assert_eq!(app.repeater.headers_text, "X-Test: one");
+        assert_eq!(app.repeater.body_text, "");
+        assert_eq!(
+            app.repeater.captured_body.as_deref(),
+            Some(&[0x00, 0xff][..])
+        );
+        assert_eq!(app.repeater.auth_profile_id, Some(profile.id));
+        assert!(app.repeater.result.is_none());
+
+        let text = saved_request("text", b"hello".to_vec(), Some(AuthProfileId::generate()));
+        app.load_saved_request(&text);
+        assert_eq!(app.repeater.saved_id, Some(text.id));
+        assert_eq!(app.repeater.body_text, "hello");
+        assert!(app.repeater.captured_body.is_none());
+        assert!(app.repeater.auth_profile_id.is_none());
+
+        let attack = intruder_attack("fuzz", Some(profile.id));
+        app.load_intruder_attack(&attack);
+        assert_eq!(app.intruder.saved_id, Some(attack.id));
+        assert!(app.intruder.scheme_https);
+        assert_eq!(app.intruder.path, "/item/{{payload}}");
+        assert_eq!(app.intruder.headers_text, "X-Test: one");
+        assert_eq!(app.intruder.body_text, "name={{payload}}");
+        assert_eq!(app.intruder.mode, rustsec_common::IntruderMode::Sniper);
+        assert_eq!(app.intruder.payload_sets, vec!["alice\nbob"]);
+        assert_eq!(app.intruder.auth_profile_id, Some(profile.id));
+        assert_eq!(app.screen, Screen::Repeater);
+
+        let saved_id = app.intruder.saved_id;
+        app.intruder.save_name = "keep".into();
+        let mut invalid = intruder_attack("binary-template", None);
+        invalid.template.body = vec![0xff, 0xfe];
+        app.load_intruder_attack(&invalid);
+        assert_eq!(app.intruder.saved_id, saved_id);
+        assert_eq!(app.intruder.save_name, "keep");
+        assert!(
+            app.intruder
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("UTF-8"))
+        );
     }
 }

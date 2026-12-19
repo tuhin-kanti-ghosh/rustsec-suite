@@ -9,20 +9,22 @@ use chrono::Utc;
 use rustsec_common::{
     AuthProfile, AuthProfileId, BodyRef, CaInfo, CapturedExchange, DirectRequest, ExchangeDetail,
     ExchangeSummary, Finding, FindingId, FindingStatus, HeaderField, HistoryFilter,
-    InterceptAction, IntruderMode, MAX_AUTH_PROFILES, MAX_REPORT_TEMPLATES, NewProject, Note,
-    NoteId, NoteParent, PendingIntercept, PluginHook, PluginId, PluginInfo, ProjectId,
-    ProjectSummary, ProxyMetrics, ProxyState, ReportTemplate, ReportTemplateId, RequestId,
-    ScanMode, ScanRun, ScanRunId, ScanRunStatus, ScopeKind, ScopePolicy, ScopeRule, ScopeSpec,
-    Severity, SiteMapNode, apply_auth_headers, create_private_dir, ensure_private_dir,
+    InterceptAction, IntruderAttack, IntruderAttackId, IntruderMode, MAX_AUTH_PROFILES,
+    MAX_INTRUDER_ATTACKS, MAX_REPORT_TEMPLATES, MAX_SAVED_REQUESTS, NewProject, Note, NoteId,
+    NoteParent, PendingIntercept, PluginHook, PluginId, PluginInfo, ProjectId, ProjectSummary,
+    ProxyMetrics, ProxyState, ReportTemplate, ReportTemplateId, RequestId, SavedRequest,
+    SavedRequestId, ScanMode, ScanRun, ScanRunId, ScanRunStatus, ScopeKind, ScopePolicy, ScopeRule,
+    ScopeSpec, Severity, SiteMapNode, apply_auth_headers, create_private_dir, ensure_private_dir,
     normalize_auth_profile_name, normalize_description, normalize_project_name,
-    normalize_report_template_name, slugify, validate_auth_profile_headers,
-    validate_report_template_body,
+    normalize_report_template_name, normalize_saved_item_name, slugify,
+    validate_auth_profile_headers, validate_intruder_attack, validate_report_template_body,
+    validate_saved_request,
 };
 use rustsec_configuration::{AppConfig, AppPaths};
 use rustsec_event_system::{AppEvent, EventBus};
 use rustsec_proxy::{
     IntruderHandle, IntruderRunStatus, IntruderSpec, ProxyHandle, ProxySettings, ScannerHandle,
-    ScannerSpec,
+    ScannerSpec, validate_intruder_request,
 };
 use rustsec_storage::{GlobalStore, ProjectMetadata, ProjectStore};
 use rustsec_tls::InterceptionAuthority;
@@ -1082,6 +1084,132 @@ impl SuiteCore {
         Ok(())
     }
 
+    pub async fn list_saved_requests(
+        &self,
+        project_id: ProjectId,
+    ) -> Result<Vec<SavedRequest>, CoreError> {
+        let store = self.active_store(project_id)?;
+        Ok(store.list_saved_requests().await?)
+    }
+
+    pub async fn add_saved_request(
+        &self,
+        project_id: ProjectId,
+        name: &str,
+        request: DirectRequest,
+        auth_profile_id: Option<AuthProfileId>,
+    ) -> Result<SavedRequest, CoreError> {
+        let name = normalize_saved_item_name(name)
+            .map_err(|error| CoreError::InvalidRequest(error.to_string()))?;
+        validate_saved_request(&request)
+            .map_err(|error| CoreError::InvalidRequest(error.to_string()))?;
+        let store = self.active_store(project_id)?;
+        ensure_saved_auth_profile_exists(&store, auth_profile_id).await?;
+        if store.list_saved_requests().await?.len() >= MAX_SAVED_REQUESTS {
+            return Err(CoreError::InvalidRequest(format!(
+                "saved request limit reached (maximum {MAX_SAVED_REQUESTS})"
+            )));
+        }
+        let created_at = chrono::DateTime::from_timestamp_millis(Utc::now().timestamp_millis())
+            .unwrap_or_else(Utc::now);
+        let saved = SavedRequest {
+            id: SavedRequestId::generate(),
+            name,
+            request,
+            auth_profile_id,
+            created_at,
+        };
+        store
+            .insert_saved_request(&saved)
+            .await
+            .map_err(|error| match error {
+                rustsec_storage::StorageError::Duplicate { .. } => CoreError::InvalidRequest(
+                    "a saved request with that name already exists".into(),
+                ),
+                other => other.into(),
+            })?;
+        Ok(saved)
+    }
+
+    pub async fn delete_saved_request(
+        &self,
+        project_id: ProjectId,
+        saved_request_id: SavedRequestId,
+    ) -> Result<(), CoreError> {
+        let store = self.active_store(project_id)?;
+        if !store.delete_saved_request(saved_request_id).await? {
+            return Err(CoreError::InvalidRequest("saved request not found".into()));
+        }
+        Ok(())
+    }
+
+    pub async fn list_intruder_attacks(
+        &self,
+        project_id: ProjectId,
+    ) -> Result<Vec<IntruderAttack>, CoreError> {
+        let store = self.active_store(project_id)?;
+        Ok(store.list_intruder_attacks().await?)
+    }
+
+    pub async fn add_intruder_attack(
+        &self,
+        project_id: ProjectId,
+        name: &str,
+        template: DirectRequest,
+        mode: IntruderMode,
+        payload_sets: Vec<Vec<String>>,
+        auth_profile_id: Option<AuthProfileId>,
+    ) -> Result<IntruderAttack, CoreError> {
+        let name = normalize_saved_item_name(name)
+            .map_err(|error| CoreError::InvalidRequest(error.to_string()))?;
+        validate_intruder_attack(&template, &payload_sets)
+            .map_err(|error| CoreError::InvalidRequest(error.to_string()))?;
+        validate_intruder_request(mode, &template, &payload_sets)
+            .map_err(CoreError::InvalidRequest)?;
+        let store = self.active_store(project_id)?;
+        ensure_saved_auth_profile_exists(&store, auth_profile_id).await?;
+        if store.list_intruder_attacks().await?.len() >= MAX_INTRUDER_ATTACKS {
+            return Err(CoreError::InvalidRequest(format!(
+                "intruder attack limit reached (maximum {MAX_INTRUDER_ATTACKS})"
+            )));
+        }
+        let created_at = chrono::DateTime::from_timestamp_millis(Utc::now().timestamp_millis())
+            .unwrap_or_else(Utc::now);
+        let attack = IntruderAttack {
+            id: IntruderAttackId::generate(),
+            name,
+            template,
+            mode,
+            payload_sets,
+            auth_profile_id,
+            created_at,
+        };
+        store
+            .insert_intruder_attack(&attack)
+            .await
+            .map_err(|error| match error {
+                rustsec_storage::StorageError::Duplicate { .. } => CoreError::InvalidRequest(
+                    "an intruder attack with that name already exists".into(),
+                ),
+                other => other.into(),
+            })?;
+        Ok(attack)
+    }
+
+    pub async fn delete_intruder_attack(
+        &self,
+        project_id: ProjectId,
+        attack_id: IntruderAttackId,
+    ) -> Result<(), CoreError> {
+        let store = self.active_store(project_id)?;
+        if !store.delete_intruder_attack(attack_id).await? {
+            return Err(CoreError::InvalidRequest(
+                "intruder attack not found".into(),
+            ));
+        }
+        Ok(())
+    }
+
     async fn apply_auth_profile(
         &self,
         project_id: ProjectId,
@@ -1389,6 +1517,18 @@ impl SuiteCore {
             }
         }
     }
+}
+
+async fn ensure_saved_auth_profile_exists(
+    store: &ProjectStore,
+    auth_profile_id: Option<AuthProfileId>,
+) -> Result<(), CoreError> {
+    if let Some(profile_id) = auth_profile_id
+        && store.auth_profile(profile_id).await?.is_none()
+    {
+        return Err(CoreError::InvalidRequest("auth profile not found".into()));
+    }
+    Ok(())
 }
 
 fn cap_body(body: &mut BodyRef) -> bool {
