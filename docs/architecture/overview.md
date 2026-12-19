@@ -1,6 +1,6 @@
 # RustSec Suite — Architecture Overview
 
-Status: Phases 1-15 implemented (proxy, scope, history, CONNECT, TLS interception, Repeater, Intruder, Scanner, Reporting, WebSocket, Plugins, live interception, auth profiles, upstream pooling, report templates, large-body spill). This document describes
+Status: Phases 1-16 implemented (proxy, scope, history, CONNECT, TLS interception, Repeater, Intruder, Scanner, Reporting, WebSocket, Plugins, live interception, auth profiles, upstream pooling, report templates, large-body spill, Intruder attack modes). This document describes
 the target architecture and the decisions Phases 1-2 fix. Features described for later
 phases are explicitly marked as designed, not implemented.
 
@@ -262,6 +262,18 @@ verifies the stored SHA-256 and length consistency, returning corrupt-data
 errors when a file is missing or tampered. Clearing history and retention
 purges delete spill files; a failed insert removes newly written files and
 leaves an existing exchange's file untouched.
+
+Phase 16 notes: Intruder supports four attack modes over `{{payload}}` markers:
+Sniper (exactly one marker, one payload set, one attempt per payload),
+Battering ram (one payload set; every marker gets each payload), Pitchfork (one
+payload set per marker, advanced in lockstep and stopped at the shortest set),
+and Cluster bomb (one set per marker, every combination, capped at 5,000 total
+attempts). Markers are counted and substituted in field order: scheme, host,
+method, target, header names and values in order, then body, with at most 16
+markers and 5,000 payloads per set. Runs store `mode` in `intruder_runs` and
+the per-attempt payload tuple as JSON in `intruder_results.payloads` (migration
+`0012`); legacy rows without that column read back as one payload. Concurrency
+and cancellation behavior is unchanged.
 
 ## 6. TLS interception workflow (Phase 3 implemented)
 

@@ -19,9 +19,9 @@ pub use auth::{
 pub use capture::{
     BodyRef, CapturedExchange, CapturedRequest, CapturedResponse, DirectRequest, ExchangeDetail,
     ExchangeSummary, ExchangeTiming, Finding, FindingStatus, HeaderField, HistoryFilter,
-    HttpVersion, IntruderResultSummary, IntruderRun, NewWsFrame, Note, NoteParent, PluginHook,
-    PluginInfo, ScanMode, ScanRun, ScanRunStatus, ScanRunSummary, ScopeStatus, Severity,
-    SiteMapNode, TrafficSource, WsDirection, WsFrameSummary,
+    HttpVersion, IntruderMode, IntruderResultSummary, IntruderRun, NewWsFrame, Note, NoteParent,
+    PluginHook, PluginInfo, ScanMode, ScanRun, ScanRunStatus, ScanRunSummary, ScopeStatus,
+    Severity, SiteMapNode, TrafficSource, WsDirection, WsFrameSummary,
 };
 pub use fs::{create_private_dir, ensure_private_dir, write_private_file_atomic};
 pub use ids::{

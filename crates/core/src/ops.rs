@@ -9,10 +9,10 @@ use std::net::SocketAddr;
 use rustsec_common::{
     AuthProfile, AuthProfileId, CaInfo, CapturedExchange, DirectRequest, ExchangeDetail,
     ExchangeSummary, Finding, FindingId, FindingStatus, HeaderField, HistoryFilter,
-    InterceptAction, IntruderResultSummary, IntruderRunId, NewProject, Note, NoteId, NoteParent,
-    PendingIntercept, PluginHook, PluginId, PluginInfo, ProjectId, ProjectSummary, ProxyMetrics,
-    ProxyState, ReportTemplate, ReportTemplateId, RequestId, ScanMode, ScanRunId, ScanRunStatus,
-    ScopeKind, ScopeRule, ScopeRuleId, Severity, SiteMapNode,
+    InterceptAction, IntruderMode, IntruderResultSummary, IntruderRunId, NewProject, Note, NoteId,
+    NoteParent, PendingIntercept, PluginHook, PluginId, PluginInfo, ProjectId, ProjectSummary,
+    ProxyMetrics, ProxyState, ReportTemplate, ReportTemplateId, RequestId, ScanMode, ScanRunId,
+    ScanRunStatus, ScopeKind, ScopeRule, ScopeRuleId, Severity, SiteMapNode,
 };
 use rustsec_configuration::{AppConfig, AppPaths};
 use rustsec_event_system::EventBus;
@@ -101,7 +101,8 @@ pub enum OpRequest {
     StartIntruder {
         project_id: ProjectId,
         template: DirectRequest,
-        payloads: Vec<String>,
+        mode: IntruderMode,
+        payload_sets: Vec<Vec<String>>,
         auth_profile_id: Option<AuthProfileId>,
     },
     IntruderStatus,
@@ -688,10 +689,11 @@ async fn handle_network(core: &SuiteCore, request: OpRequest) -> OpOutcome {
         OpRequest::StartIntruder {
             project_id,
             template,
-            payloads,
+            mode,
+            payload_sets,
             auth_profile_id,
         } => match core
-            .start_intruder(project_id, &template, payloads, auth_profile_id)
+            .start_intruder(project_id, &template, mode, payload_sets, auth_profile_id)
             .await
         {
             Ok((run_id, total)) => OpOutcome::IntruderStarted {

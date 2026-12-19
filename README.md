@@ -39,8 +39,12 @@ RustSec Suite sits between your browser or CLI tool and the target:
   Forward all/Drop all clears every pending message. Match-and-replace rules
   rewrite headers or bodies automatically. The destination authority stays fixed
   while a message is paused, and framing headers are recomputed after every edit.
-- **Intruder.** Sniper mode: one `{{payload}}` marker, up to 5,000 payloads, 10
-  concurrent sends, per-payload results.
+- **Intruder.** Four attack modes over `{{payload}}` markers: Sniper (one
+  marker, one payload set), Battering ram (one set applied to every marker),
+  Pitchfork (one set per marker, paired in lockstep until the shortest ends),
+  and Cluster bomb (all combinations, capped at 5,000 attempts). Templates can
+  have up to 16 markers; each set holds up to 5,000 payloads. Runs use 10
+  concurrent sends, and each attempt records the payload used at every marker.
 - **Scanner and site map.** Passive header/cookie checks and limited active probes
   (reflection, CORS, TRACE). Findings are deduped and can be triaged as open,
   acknowledged, or false positive, with links to evidence exchanges.
@@ -60,8 +64,8 @@ closing the window shuts it down cleanly.
 ## What it does not do
 
 HTTP/2 or QUIC interception (ALPN is `http/1.1` only), upstream mutual TLS,
-certificate-pinning bypass, redirect following in the Repeater, and Intruder
-modes other than Sniper. Captured bodies are capped in memory at
+certificate-pinning bypass, and redirect following in the Repeater. Captured
+bodies are capped in memory at
 `storage.max_body_bytes` (default 16 MiB); bytes beyond the cap are truncated,
 not buffered. Bodies larger than 1 MiB (within the cap) spill to private
 files in the project `bodies/` directory. Close-delimited bodies and bodies

@@ -162,23 +162,77 @@ pub struct SiteMapNode {
     pub last_status: Option<u16>,
 }
 
+/// How an Intruder run maps payloads onto `{{payload}}` markers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IntruderMode {
+    /// One marker, one payload set; each request replaces it with the next payload.
+    Sniper,
+    /// One payload set; each payload replaces every marker in the template.
+    BatteringRam,
+    /// One payload set per marker; sets advance in lockstep and stop at the shortest.
+    Pitchfork,
+    /// One payload set per marker; every combination of payloads is sent.
+    ClusterBomb,
+}
+
+impl IntruderMode {
+    pub const ALL: [Self; 4] = [
+        Self::Sniper,
+        Self::BatteringRam,
+        Self::Pitchfork,
+        Self::ClusterBomb,
+    ];
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sniper => "sniper",
+            Self::BatteringRam => "battering_ram",
+            Self::Pitchfork => "pitchfork",
+            Self::ClusterBomb => "cluster_bomb",
+        }
+    }
+}
+
+impl std::str::FromStr for IntruderMode {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "sniper" => Ok(Self::Sniper),
+            "battering_ram" => Ok(Self::BatteringRam),
+            "pitchfork" => Ok(Self::Pitchfork),
+            "cluster_bomb" => Ok(Self::ClusterBomb),
+            other => Err(format!("invalid intruder mode {other:?}")),
+        }
+    }
+}
+
+impl std::fmt::Display for IntruderMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// One intruder (payload fuzzing) run header.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IntruderRun {
     pub id: crate::IntruderRunId,
     pub started_at: DateTime<Utc>,
     pub total: u32,
+    pub mode: IntruderMode,
     pub template_scheme: String,
     pub template_host: String,
     pub template_port: u16,
 }
 
-/// One payload attempt within an intruder run. `exchange_id` is `None` when
-/// the payload failed validation before any request could be sent.
+/// One attempt within an intruder run. `payloads` holds the value for each
+/// template marker in order. `exchange_id` is `None` when the attempt failed
+/// validation before any request could be sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IntruderResultSummary {
     pub exchange_id: Option<RequestId>,
-    pub payload: String,
+    pub payloads: Vec<String>,
     pub status: Option<u16>,
     pub response_length: u64,
     pub duration_ms: u64,

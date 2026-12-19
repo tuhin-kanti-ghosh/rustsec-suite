@@ -7,7 +7,7 @@ use std::{
 };
 
 use common::{TestEnv, create_and_open, create_project, wait_for};
-use rustsec_common::{DirectRequest, HeaderField, ScopeKind, TrafficSource};
+use rustsec_common::{DirectRequest, HeaderField, IntruderMode, ScopeKind, TrafficSource};
 use rustsec_core::{CoreOps, OpOutcome, OpRequest};
 
 fn spawn_origin() -> u16 {
@@ -123,7 +123,8 @@ fn intruder_lifecycle_records_results() {
     ops.submit(OpRequest::StartIntruder {
         project_id: project.id,
         template: bad,
-        payloads: vec!["a".into()],
+        mode: IntruderMode::Sniper,
+        payload_sets: vec![vec!["a".into()]],
         auth_profile_id: None,
     })
     .unwrap();
@@ -133,7 +134,8 @@ fn intruder_lifecycle_records_results() {
     ops.submit(OpRequest::StartIntruder {
         project_id: project.id,
         template: template(port),
-        payloads: vec!["a".into(), "b".into(), "c".into()],
+        mode: IntruderMode::Sniper,
+        payload_sets: vec![vec!["a".into(), "b".into(), "c".into()]],
         auth_profile_id: None,
     })
     .unwrap();
@@ -204,7 +206,8 @@ fn second_start_is_refused_and_cancel_stops_the_run() {
     ops.submit(OpRequest::StartIntruder {
         project_id: project.id,
         template: template(port),
-        payloads: vec!["a".into(); 5],
+        mode: IntruderMode::Sniper,
+        payload_sets: vec![vec!["a".into(); 5]],
         auth_profile_id: None,
     })
     .unwrap();
@@ -213,7 +216,8 @@ fn second_start_is_refused_and_cancel_stops_the_run() {
     ops.submit(OpRequest::StartIntruder {
         project_id: project.id,
         template: template(port),
-        payloads: vec!["x".into()],
+        mode: IntruderMode::Sniper,
+        payload_sets: vec![vec!["x".into()]],
         auth_profile_id: None,
     })
     .unwrap();
@@ -238,11 +242,84 @@ fn intruder_requires_open_project() {
     ops.submit(OpRequest::StartIntruder {
         project_id: project.id,
         template: template(9),
-        payloads: vec!["a".into()],
+        mode: IntruderMode::Sniper,
+        payload_sets: vec![vec!["a".into()]],
         auth_profile_id: None,
     })
     .unwrap();
     let failed = wait_for(&ops, |o| matches!(o, OpOutcome::Failed { .. }));
     assert!(matches!(failed, OpOutcome::Failed { message } if message.contains("not open")));
     let _ = TrafficSource::Intruder;
+}
+
+#[test]
+fn cluster_bomb_runs_through_ops_and_records_combinations() {
+    let env = TestEnv::new();
+    let ops = CoreOps::start(
+        env.paths.clone(),
+        env.config_with_free_port(),
+        env.events.clone(),
+    )
+    .unwrap();
+    let project = create_and_open(&ops);
+    let port = spawn_origin();
+    ops.submit(OpRequest::AddScopeRule {
+        project_id: project.id,
+        pattern: "127.0.0.1".into(),
+        kind: ScopeKind::Include,
+    })
+    .unwrap();
+    wait_for(&ops, |o| matches!(o, OpOutcome::ScopeRuleAdded { .. }));
+    ops.submit(OpRequest::SetAllowPrivateTargets {
+        project_id: project.id,
+        allow: true,
+    })
+    .unwrap();
+    wait_for(&ops, |o| {
+        matches!(o, OpOutcome::PrivateTargetsChanged { allow: true, .. })
+    });
+
+    let mut tmpl = template(port);
+    tmpl.origin_form = "/item/{{payload}}/{{payload}}".into();
+    ops.submit(OpRequest::StartIntruder {
+        project_id: project.id,
+        template: tmpl,
+        mode: IntruderMode::ClusterBomb,
+        payload_sets: vec![vec!["a".into(), "b".into()], vec!["1".into(), "2".into()]],
+        auth_profile_id: None,
+    })
+    .unwrap();
+    let run_id = match wait_for(&ops, |o| matches!(o, OpOutcome::IntruderStarted { .. })) {
+        OpOutcome::IntruderStarted { run_id, total, .. } => {
+            assert_eq!(total, 4);
+            run_id
+        }
+        other => panic!("unexpected outcome: {other:?}"),
+    };
+    poll_until_finished(&ops);
+
+    ops.submit(OpRequest::ListIntruderResults {
+        project_id: project.id,
+        run_id,
+    })
+    .unwrap();
+    match wait_for(&ops, |o| matches!(o, OpOutcome::IntruderResults { .. })) {
+        OpOutcome::IntruderResults { rows, .. } => {
+            assert_eq!(rows.len(), 4);
+            let mut combos: Vec<Vec<String>> =
+                rows.iter().map(|row| row.payloads.clone()).collect();
+            combos.sort();
+            assert_eq!(
+                combos,
+                vec![
+                    vec!["a".to_owned(), "1".to_owned()],
+                    vec!["a".to_owned(), "2".to_owned()],
+                    vec!["b".to_owned(), "1".to_owned()],
+                    vec!["b".to_owned(), "2".to_owned()],
+                ]
+            );
+            assert!(rows.iter().all(|row| row.status == Some(200)));
+        }
+        other => panic!("unexpected outcome: {other:?}"),
+    }
 }

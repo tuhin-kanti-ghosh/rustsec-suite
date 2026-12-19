@@ -1,10 +1,13 @@
-//! Intruder: fuzz one template with a payload list (Sniper: `{{payload}}`).
+//! Intruder: fuzz one request template with payload sets.
 
 use std::time::Duration;
 
 use egui::RichText;
-use rustsec_common::DirectRequest;
-use rustsec_core::OpRequest;
+use rustsec_common::{DirectRequest, IntruderMode};
+use rustsec_core::{
+    INTRUDER_MARKER, MAX_INTRUDER_PAYLOAD_SETS, MAX_INTRUDER_PAYLOADS, OpRequest,
+    intruder_marker_count,
+};
 
 use crate::{SuiteApp, theme, widgets};
 
@@ -12,6 +15,43 @@ use super::{
     auth::{auth_profile_picker, selected_auth_profile_hint},
     repeater::parse_header_lines,
 };
+
+fn mode_label(mode: IntruderMode) -> &'static str {
+    match mode {
+        IntruderMode::Sniper => "Sniper",
+        IntruderMode::BatteringRam => "Battering ram",
+        IntruderMode::Pitchfork => "Pitchfork",
+        IntruderMode::ClusterBomb => "Cluster bomb",
+    }
+}
+
+fn mode_hint(mode: IntruderMode) -> &'static str {
+    match mode {
+        IntruderMode::Sniper => {
+            "One marker and one payload set: each payload replaces the marker once."
+        }
+        IntruderMode::BatteringRam => {
+            "One payload set: each payload replaces every marker in the template."
+        }
+        IntruderMode::Pitchfork => {
+            "One payload set per marker: sets advance in lockstep and stop at the shortest."
+        }
+        IntruderMode::ClusterBomb => {
+            "One payload set per marker: every combination of payloads is sent."
+        }
+    }
+}
+
+fn parse_payloads(text: &str) -> Vec<String> {
+    text.lines()
+        .filter(|line| !line.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+fn payload_count(text: &str) -> usize {
+    text.lines().filter(|line| !line.is_empty()).count()
+}
 
 impl SuiteApp {
     #[allow(clippy::too_many_lines)]
@@ -54,7 +94,9 @@ impl SuiteApp {
                 ui.heading("Intruder");
                 widgets::muted(
                     ui,
-                    "Replace {{payload}} in the template with each payload line and send. Every attempt is scope-checked and recorded.",
+                    format!(
+                        "Mark insertion points with {INTRUDER_MARKER} and send attempts from up to {MAX_INTRUDER_PAYLOAD_SETS} payload sets. Every attempt is scope-checked and recorded."
+                    ),
                 );
                 ui.add_space(12.0);
 
@@ -92,6 +134,19 @@ impl SuiteApp {
                             ui.label("Path");
                             ui.add(egui::TextEdit::singleline(&mut self.intruder.path).desired_width(420.0));
                             ui.end_row();
+                            ui.label("Mode");
+                            egui::ComboBox::from_id_salt("intruder_mode")
+                                .selected_text(mode_label(self.intruder.mode))
+                                .show_ui(ui, |ui| {
+                                    for mode in IntruderMode::ALL {
+                                        ui.selectable_value(
+                                            &mut self.intruder.mode,
+                                            mode,
+                                            mode_label(mode),
+                                        );
+                                    }
+                                });
+                            ui.end_row();
                             ui.label("Auth profile");
                             auth_profile_picker(
                                 ui,
@@ -101,6 +156,7 @@ impl SuiteApp {
                             );
                             ui.end_row();
                         });
+                    widgets::muted(ui, mode_hint(self.intruder.mode));
                     if let Some(hint) = selected_auth_profile_hint(
                         &self.auth.profiles,
                         self.intruder.auth_profile_id,
@@ -124,13 +180,7 @@ impl SuiteApp {
                             .font(egui::FontId::monospace(13.0)),
                     );
                     ui.add_space(8.0);
-                    ui.label(RichText::new("Payloads (one per line)").strong());
-                    ui.add(
-                        egui::TextEdit::multiline(&mut self.intruder.payloads_text)
-                            .desired_rows(5)
-                            .desired_width(f32::INFINITY)
-                            .font(egui::FontId::monospace(13.0)),
-                    );
+                    self.intruder_payload_editors(ui);
                     if let Some(error) = &validation_error {
                         ui.colored_label(theme::ERROR, error);
                     }
@@ -149,14 +199,15 @@ impl SuiteApp {
                             }
                         } else if widgets::primary_button(ui, "Start attack").clicked()
                             && validation_error.is_none()
-                            && let Some((template, payloads)) = self.build_intruder_request()
+                            && let Some(template) = self.build_intruder_request()
                         {
                             self.intruder.rows.clear();
                             self.intruder.results_loaded_for = None;
                             self.submit(OpRequest::StartIntruder {
                                 project_id: project.id,
                                 template,
-                                payloads,
+                                mode: self.intruder.mode,
+                                payload_sets: self.intruder.active_payload_sets(),
                                 auth_profile_id: self.intruder.auth_profile_id,
                             });
                         }
@@ -197,7 +248,7 @@ impl SuiteApp {
                                 .spacing([14.0, 6.0])
                                 .striped(true)
                                 .show(ui, |ui| {
-                                    for label in ["Payload", "Status", "Length", "Duration", "Error", ""] {
+                                    for label in ["Payloads", "Status", "Length", "Duration", "Error", ""] {
                                         ui.label(
                                             RichText::new(label)
                                                 .small()
@@ -211,7 +262,8 @@ impl SuiteApp {
                                             || "\u{2014}".to_owned(),
                                             |s| s.to_string(),
                                         );
-                                        ui.label(RichText::new(&row.payload).monospace().small());
+                                        let payloads = row.payloads.join(" | ");
+                                        ui.label(RichText::new(payloads).monospace().small());
                                         ui.label(RichText::new(status).monospace().small());
                                         ui.label(
                                             RichText::new(row.response_length.to_string())
@@ -247,6 +299,55 @@ impl SuiteApp {
             });
     }
 
+    fn intruder_payload_editors(&mut self, ui: &mut egui::Ui) {
+        match self.intruder.mode {
+            IntruderMode::Sniper | IntruderMode::BatteringRam => {
+                if self.intruder.payload_sets.is_empty() {
+                    self.intruder.payload_sets.push(String::new());
+                }
+                ui.label(RichText::new("Payloads (one per line)").strong());
+                if let Some(text) = self.intruder.payload_sets.first_mut() {
+                    ui.add(
+                        egui::TextEdit::multiline(text)
+                            .desired_rows(5)
+                            .desired_width(f32::INFINITY)
+                            .font(egui::FontId::monospace(13.0)),
+                    );
+                }
+            }
+            IntruderMode::Pitchfork | IntruderMode::ClusterBomb => {
+                ui.label(
+                    RichText::new("Payload sets (one per marker, in template order)").strong(),
+                );
+                let mut remove = None;
+                let set_count = self.intruder.payload_sets.len();
+                for (index, text) in self.intruder.payload_sets.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("Set {}", index + 1)).strong());
+                        if set_count > 1 && ui.small_button("Remove").clicked() {
+                            remove = Some(index);
+                        }
+                    });
+                    ui.add(
+                        egui::TextEdit::multiline(text)
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY)
+                            .font(egui::FontId::monospace(13.0)),
+                    );
+                    ui.add_space(4.0);
+                }
+                if let Some(index) = remove {
+                    self.intruder.payload_sets.remove(index);
+                }
+                if self.intruder.payload_sets.len() < MAX_INTRUDER_PAYLOAD_SETS
+                    && ui.button("Add payload set").clicked()
+                {
+                    self.intruder.payload_sets.push(String::new());
+                }
+            }
+        }
+    }
+
     fn intruder_validation_error(&self) -> Option<String> {
         if self.intruder.host.trim().is_empty() {
             return Some("Host must not be empty.".into());
@@ -258,60 +359,236 @@ impl SuiteApp {
             Ok(_) => {}
         }
         if !self.intruder.path.trim().starts_with('/')
-            && !self.intruder.path.contains("{{payload}}")
+            && !self.intruder.path.contains(INTRUDER_MARKER)
         {
             return Some("Path must start with '/'.".into());
         }
         if parse_header_lines(&self.intruder.headers_text).is_err() {
             return Some("Headers must look like `Name: value` per line.".into());
         }
-        let payload_count = self.intruder.payloads().len();
-        if payload_count == 0 {
+        let Some(template) = self.build_intruder_request() else {
+            return Some("Template fields are invalid.".into());
+        };
+        let markers = intruder_marker_count(&template);
+        if markers == 0 {
+            return Some(format!("Template contains no {INTRUDER_MARKER} marker."));
+        }
+        if markers > MAX_INTRUDER_PAYLOAD_SETS {
+            return Some(format!(
+                "Template has {markers} markers; the maximum is {MAX_INTRUDER_PAYLOAD_SETS}."
+            ));
+        }
+        match self.intruder.mode {
+            IntruderMode::Sniper => {
+                if markers != 1 {
+                    return Some(format!(
+                        "Sniper mode needs exactly one {INTRUDER_MARKER} marker. Use Battering ram for multiple markers."
+                    ));
+                }
+                self.single_payload_set_error()
+            }
+            IntruderMode::BatteringRam => self.single_payload_set_error(),
+            IntruderMode::Pitchfork | IntruderMode::ClusterBomb => {
+                let sets = &self.intruder.payload_sets;
+                if sets.len() != markers {
+                    return Some(format!(
+                        "{} needs one payload set per marker ({markers} markers, {} sets).",
+                        mode_label(self.intruder.mode),
+                        sets.len()
+                    ));
+                }
+                for (index, text) in sets.iter().enumerate() {
+                    let count = payload_count(text);
+                    if count == 0 {
+                        return Some(format!("Payload set {} is empty.", index + 1));
+                    }
+                    if count > MAX_INTRUDER_PAYLOADS {
+                        return Some(format!(
+                            "Payload set {} exceeds the maximum of {MAX_INTRUDER_PAYLOADS}.",
+                            index + 1
+                        ));
+                    }
+                }
+                if self.intruder.mode == IntruderMode::ClusterBomb {
+                    let mut total = 1usize;
+                    for text in sets {
+                        total = total.saturating_mul(payload_count(text));
+                        if total > MAX_INTRUDER_PAYLOADS {
+                            return Some(format!(
+                                "Cluster bomb would exceed the maximum of {MAX_INTRUDER_PAYLOADS} attempts."
+                            ));
+                        }
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    fn single_payload_set_error(&self) -> Option<String> {
+        let count = self
+            .intruder
+            .payload_sets
+            .first()
+            .map_or(0, |text| payload_count(text));
+        if count == 0 {
             return Some("Add at least one payload.".into());
         }
-        // Mirrors rustsec_proxy::MAX_PAYLOADS (engine enforces the same cap).
-        if payload_count > 5000 {
-            return Some("Payload list exceeds the maximum of 5000.".into());
-        }
-        let marker_in_fields = self.intruder.host.contains("{{payload}}")
-            || self.intruder.method.contains("{{payload}}")
-            || self.intruder.path.contains("{{payload}}")
-            || self.intruder.headers_text.contains("{{payload}}")
-            || self.intruder.body_text.contains("{{payload}}");
-        if !marker_in_fields {
-            return Some("Template contains no {{payload}} marker.".into());
+        if count > MAX_INTRUDER_PAYLOADS {
+            return Some(format!(
+                "Payload list exceeds the maximum of {MAX_INTRUDER_PAYLOADS}."
+            ));
         }
         None
     }
 
-    fn build_intruder_request(&self) -> Option<(DirectRequest, Vec<String>)> {
+    fn build_intruder_request(&self) -> Option<DirectRequest> {
         let port = self.intruder.port_text.trim().parse().ok()?;
         let headers = parse_header_lines(&self.intruder.headers_text).ok()?;
-        Some((
-            DirectRequest {
-                scheme: if self.intruder.scheme_https {
-                    "https".into()
-                } else {
-                    "http".into()
-                },
-                host: self.intruder.host.trim().to_owned(),
-                port,
-                method: self.intruder.method.trim().to_owned(),
-                origin_form: self.intruder.path.trim().to_owned(),
-                headers,
-                body: self.intruder.body_text.clone().into_bytes(),
+        Some(DirectRequest {
+            scheme: if self.intruder.scheme_https {
+                "https".into()
+            } else {
+                "http".into()
             },
-            self.intruder.payloads(),
-        ))
+            host: self.intruder.host.trim().to_owned(),
+            port,
+            method: self.intruder.method.trim().to_owned(),
+            origin_form: self.intruder.path.trim().to_owned(),
+            headers,
+            body: self.intruder.body_text.clone().into_bytes(),
+        })
     }
 }
 
 impl crate::app::IntruderState {
-    fn payloads(&self) -> Vec<String> {
-        self.payloads_text
-            .lines()
-            .filter(|line| !line.is_empty())
-            .map(ToOwned::to_owned)
-            .collect()
+    fn active_payload_sets(&self) -> Vec<Vec<String>> {
+        match self.mode {
+            IntruderMode::Sniper | IntruderMode::BatteringRam => self
+                .payload_sets
+                .first()
+                .map(|text| vec![parse_payloads(text)])
+                .unwrap_or_default(),
+            IntruderMode::Pitchfork | IntruderMode::ClusterBomb => self
+                .payload_sets
+                .iter()
+                .map(|text| parse_payloads(text))
+                .collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustsec_configuration::{AppConfig, AppPaths};
+    use rustsec_core::CoreOps;
+    use rustsec_event_system::EventBus;
+
+    fn configured(
+        mode: IntruderMode,
+        path: &str,
+        payload_sets: &[&str],
+    ) -> (tempfile::TempDir, SuiteApp) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_dirs(dir.path().join("config"), dir.path().join("data"));
+        let bus = EventBus::new(16);
+        let ops = CoreOps::start(paths.clone(), AppConfig::default(), bus.clone()).unwrap();
+        let mut app = SuiteApp::new(AppConfig::default(), paths, ops, &bus);
+        app.intruder.host = "127.0.0.1".into();
+        app.intruder.port_text = "8080".into();
+        app.intruder.path = path.into();
+        app.intruder.mode = mode;
+        app.intruder.payload_sets = payload_sets.iter().map(|text| (*text).to_owned()).collect();
+        (dir, app)
+    }
+
+    #[test]
+    fn sniper_requires_one_marker_and_one_nonempty_payload_set() {
+        let (_dir, app) = configured(IntruderMode::Sniper, "/{{payload}}/{{payload}}", &["a"]);
+        assert!(
+            app.intruder_validation_error()
+                .unwrap()
+                .contains("exactly one")
+        );
+
+        let (_dir, app) = configured(IntruderMode::Sniper, "/{{payload}}", &[""]);
+        assert!(
+            app.intruder_validation_error()
+                .unwrap()
+                .contains("at least one")
+        );
+
+        let (_dir, app) = configured(IntruderMode::Sniper, "/{{payload}}", &["a\nb"]);
+        assert_eq!(app.intruder_validation_error(), None);
+        assert_eq!(
+            app.intruder.active_payload_sets(),
+            vec![payload_list(&["a", "b"])]
+        );
+    }
+
+    #[test]
+    fn multi_marker_modes_require_one_nonempty_set_per_marker() {
+        let (_dir, app) = configured(
+            IntruderMode::Pitchfork,
+            "/{{payload}}/{{payload}}",
+            &["a\nb"],
+        );
+        assert!(
+            app.intruder_validation_error()
+                .unwrap()
+                .contains("one payload set per marker")
+        );
+
+        let (_dir, app) = configured(
+            IntruderMode::Pitchfork,
+            "/{{payload}}/{{payload}}",
+            &["a", ""],
+        );
+        assert!(app.intruder_validation_error().unwrap().contains("set 2"));
+
+        let (_dir, app) = configured(
+            IntruderMode::Pitchfork,
+            "/{{payload}}/{{payload}}",
+            &["a\nb", "1"],
+        );
+        assert_eq!(app.intruder_validation_error(), None);
+        assert_eq!(
+            app.intruder.active_payload_sets(),
+            vec![payload_list(&["a", "b"]), payload_list(&["1"])]
+        );
+
+        let (_dir, app) = configured(
+            IntruderMode::BatteringRam,
+            "/{{payload}}/{{payload}}",
+            &["x", "ignored"],
+        );
+        assert_eq!(app.intruder_validation_error(), None);
+        assert_eq!(
+            app.intruder.active_payload_sets(),
+            vec![payload_list(&["x"])]
+        );
+    }
+
+    #[test]
+    fn cluster_bomb_rejects_combinations_over_the_attempt_cap() {
+        let left = (0..71).map(|i| format!("p{i}")).collect::<Vec<_>>();
+        let right = (0..71).map(|i| format!("q{i}")).collect::<Vec<_>>();
+        let left_text = left.join("\n");
+        let right_text = right.join("\n");
+        let (_dir, app) = configured(
+            IntruderMode::ClusterBomb,
+            "/{{payload}}/{{payload}}",
+            &[&left_text, &right_text],
+        );
+        assert!(
+            app.intruder_validation_error()
+                .unwrap()
+                .contains("maximum of 5000")
+        );
+    }
+
+    fn payload_list(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
     }
 }

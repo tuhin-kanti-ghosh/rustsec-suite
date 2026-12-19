@@ -18,7 +18,8 @@ pub use client::{DirectSettings, send_direct};
 pub use error::ProxyError;
 pub use intercept::InterceptControl;
 pub use intruder::{
-    IntruderHandle, IntruderRunStatus, IntruderSpec, MARKER, MAX_PAYLOADS, template_has_marker,
+    IntruderHandle, IntruderRunStatus, IntruderSpec, MARKER, MAX_PAYLOAD_SETS, MAX_PAYLOADS,
+    template_has_marker, template_marker_count,
 };
 pub use scan_engine::{ScannerHandle, ScannerSpec};
 pub use scanner::analyze_exchange;

@@ -8,6 +8,15 @@ versioning.
 
 ### Added
 
+- Intruder attack modes: Sniper (one `{{payload}}` marker, one payload set),
+  Battering ram (one payload set replacing every marker), Pitchfork (one payload
+  set per marker, advanced in lockstep and stopped at the shortest set), and
+  Cluster bomb (one set per marker, every combination, capped at 5,000 total
+  attempts). Templates support up to 16 markers and payload sets hold up to
+  5,000 payloads each. Migration `0012` stores the run mode and each attempt's
+  per-marker payload tuple; legacy result rows read back as a single payload.
+  The Intruder screen selects the mode, edits one payload set per marker, and
+  shows every payload in an attempt's result row.
 - Large-body file spill: captured request and response bodies larger than 1 MiB
   are written atomically to private (`0600`) files under `<project>/bodies/` and
   referenced from `http_bodies` (migration `0011`) instead of stored inline.

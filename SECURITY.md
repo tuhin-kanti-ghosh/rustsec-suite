@@ -42,10 +42,12 @@ Intruder runs are user-initiated payload fuzzing against in-scope targets.
 - Payloads are sent only through the same scope-checked direct engine as the
   Repeater; each payload is re-validated and re-checked (the policy snapshot is
   taken at run start and does not change mid-run).
-- Runs are capped at 5000 payloads with at most 10 sends in flight. One run at
-  a time per project; cancellation and project switches finalize the run row.
-- Payload strings are stored with results in the project database (same
-  plaintext-at-rest posture as captures).
+- Templates have at most 16 `{{payload}}` markers and each payload set holds at
+  most 5000 payloads; Cluster bomb runs are capped at 5000 total attempts. At
+  most 10 sends are in flight, with one run at a time per project; cancellation
+  and project switches finalize the run row.
+- Payload sets, attempted payload tuples, and run modes are stored in the
+  project database (same plaintext-at-rest posture as captures).
 
 ## Phase 6 posture
 

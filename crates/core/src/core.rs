@@ -9,13 +9,14 @@ use chrono::Utc;
 use rustsec_common::{
     AuthProfile, AuthProfileId, BodyRef, CaInfo, CapturedExchange, DirectRequest, ExchangeDetail,
     ExchangeSummary, Finding, FindingId, FindingStatus, HeaderField, HistoryFilter,
-    InterceptAction, MAX_AUTH_PROFILES, MAX_REPORT_TEMPLATES, NewProject, Note, NoteId, NoteParent,
-    PendingIntercept, PluginHook, PluginId, PluginInfo, ProjectId, ProjectSummary, ProxyMetrics,
-    ProxyState, ReportTemplate, ReportTemplateId, RequestId, ScanMode, ScanRun, ScanRunId,
-    ScanRunStatus, ScopeKind, ScopePolicy, ScopeRule, ScopeSpec, Severity, SiteMapNode,
-    apply_auth_headers, create_private_dir, ensure_private_dir, normalize_auth_profile_name,
-    normalize_description, normalize_project_name, normalize_report_template_name, slugify,
-    validate_auth_profile_headers, validate_report_template_body,
+    InterceptAction, IntruderMode, MAX_AUTH_PROFILES, MAX_REPORT_TEMPLATES, NewProject, Note,
+    NoteId, NoteParent, PendingIntercept, PluginHook, PluginId, PluginInfo, ProjectId,
+    ProjectSummary, ProxyMetrics, ProxyState, ReportTemplate, ReportTemplateId, RequestId,
+    ScanMode, ScanRun, ScanRunId, ScanRunStatus, ScopeKind, ScopePolicy, ScopeRule, ScopeSpec,
+    Severity, SiteMapNode, apply_auth_headers, create_private_dir, ensure_private_dir,
+    normalize_auth_profile_name, normalize_description, normalize_project_name,
+    normalize_report_template_name, slugify, validate_auth_profile_headers,
+    validate_report_template_body,
 };
 use rustsec_configuration::{AppConfig, AppPaths};
 use rustsec_event_system::{AppEvent, EventBus};
@@ -458,7 +459,8 @@ impl SuiteCore {
         &self,
         project_id: ProjectId,
         template: &DirectRequest,
-        payloads: Vec<String>,
+        mode: IntruderMode,
+        payload_sets: Vec<Vec<String>>,
         auth_profile_id: Option<AuthProfileId>,
     ) -> Result<(rustsec_common::IntruderRunId, u32), CoreError> {
         let summary = self.active_summary(project_id)?;
@@ -469,21 +471,6 @@ impl SuiteCore {
                     "an intruder run is already in progress".into(),
                 )));
             }
-        }
-        if payloads.is_empty() {
-            return Err(CoreError::InvalidRequest("payload list is empty".into()));
-        }
-        if payloads.len() > rustsec_proxy::MAX_PAYLOADS {
-            return Err(CoreError::InvalidRequest(format!(
-                "payload list exceeds the maximum of {}",
-                rustsec_proxy::MAX_PAYLOADS
-            )));
-        }
-        if !rustsec_proxy::template_has_marker(template) {
-            return Err(CoreError::InvalidRequest(format!(
-                "template contains no {} marker",
-                rustsec_proxy::MARKER
-            )));
         }
         let store = self.active_store(project_id)?;
         let mut template = template.clone();
@@ -499,7 +486,8 @@ impl SuiteCore {
         let config = self.config();
         let spec = IntruderSpec {
             template,
-            payloads,
+            mode,
+            payload_sets,
             policy: ScopePolicy {
                 rules,
                 allow_private_targets,
@@ -511,9 +499,9 @@ impl SuiteCore {
                 tls_client_config: None,
             },
         };
-        let total = u32::try_from(spec.payloads.len()).unwrap_or(u32::MAX);
         let (handle, run_id) =
             IntruderHandle::start(spec, project_id, summary.path.clone(), &self.events)?;
+        let total = handle.status().total;
         *self
             .intruder
             .write()

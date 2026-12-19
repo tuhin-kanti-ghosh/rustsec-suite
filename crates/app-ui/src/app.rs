@@ -6,10 +6,10 @@ use eframe::App;
 use egui::{Align, Align2, Key, Layout, RichText};
 use rustsec_common::{
     AuthProfile, AuthProfileId, CaInfo, CapturedExchange, ExchangeDetail, ExchangeSummary, Finding,
-    FindingStatus, HistoryFilter, IntruderResultSummary, IntruderRunId, Note, NoteParent,
-    PendingIntercept, PluginInfo, ProjectSummary, ProxyMetrics, ProxyState, ReportTemplate,
-    ReportTemplateId, RequestId, ScanRunId, ScopeKind, ScopeRule, Severity, SiteMapNode,
-    WsFrameSummary,
+    FindingStatus, HistoryFilter, IntruderMode, IntruderResultSummary, IntruderRunId, Note,
+    NoteParent, PendingIntercept, PluginInfo, ProjectSummary, ProxyMetrics, ProxyState,
+    ReportTemplate, ReportTemplateId, RequestId, ScanRunId, ScopeKind, ScopeRule, Severity,
+    SiteMapNode, WsFrameSummary,
 };
 use rustsec_configuration::{AppConfig, AppPaths, Theme};
 use rustsec_core::{CoreOps, OpOutcome, OpRequest, SubmitError};
@@ -186,7 +186,9 @@ pub(crate) struct IntruderState {
     pub(crate) path: String,
     pub(crate) headers_text: String,
     pub(crate) body_text: String,
-    pub(crate) payloads_text: String,
+    pub(crate) mode: IntruderMode,
+    /// Raw payload lines per set; single-set modes use the first set.
+    pub(crate) payload_sets: Vec<String>,
     pub(crate) auth_profile_id: Option<AuthProfileId>,
     pub(crate) run_id: Option<IntruderRunId>,
     pub(crate) completed: u32,
@@ -209,7 +211,8 @@ impl Default for IntruderState {
             path: repeater.path,
             headers_text: repeater.headers_text,
             body_text: repeater.body_text,
-            payloads_text: String::new(),
+            mode: IntruderMode::Sniper,
+            payload_sets: vec![String::new()],
             auth_profile_id: None,
             run_id: None,
             completed: 0,
@@ -1004,7 +1007,7 @@ impl SuiteApp {
                     self.intruder.running = true;
                     self.intruder.rows.clear();
                     self.intruder.results_loaded_for = None;
-                    self.set_success(format!("Intruder run started ({total} payloads)"));
+                    self.set_success(format!("Intruder run started ({total} attempts)"));
                 }
             }
             OpOutcome::IntruderStatus { status } => {
@@ -2013,7 +2016,7 @@ mod tests {
             run_id,
             rows: vec![rustsec_common::IntruderResultSummary {
                 exchange_id: None,
-                payload: "a".into(),
+                payloads: vec!["a".into()],
                 status: Some(200),
                 response_length: 5,
                 duration_ms: 3,

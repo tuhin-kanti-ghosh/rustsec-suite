@@ -315,7 +315,8 @@ fn intruder_applies_selected_auth_profile_to_every_attempt() {
     ops.submit(OpRequest::StartIntruder {
         project_id: project.id,
         template,
-        payloads: vec!["a".into(), "b".into()],
+        mode: rustsec_common::IntruderMode::Sniper,
+        payload_sets: vec![vec!["a".into(), "b".into()]],
         auth_profile_id: Some(profile.id),
     })
     .unwrap();
