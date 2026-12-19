@@ -1,6 +1,6 @@
 # RustSec Suite — Architecture Overview
 
-Status: Phase 9 implemented (proxy, scope, history, CONNECT, TLS interception, Repeater, Intruder, Scanner, Reporting, WebSocket, Plugins). This document describes
+Status: Phases 1-15 implemented (proxy, scope, history, CONNECT, TLS interception, Repeater, Intruder, Scanner, Reporting, WebSocket, Plugins, live interception, auth profiles, upstream pooling, report templates, large-body spill). This document describes
 the target architecture and the decisions Phases 1-2 fix. Features described for later
 phases are explicitly marked as designed, not implemented.
 
@@ -145,8 +145,10 @@ Rules:
   rejected before forwarding.
 - Untouched requests are forwarded from the original byte buffer where possible.
 - Editing a body recalculates `Content-Length` and invalidates the cached hash.
-- Bodies are captured in memory only up to a configurable threshold; larger bodies spill
-  to project storage and store an offset/length reference.
+- Capture buffers request and response bodies in memory only up to
+  `storage.max_body_bytes`; bytes beyond the cap are truncated. At persistence,
+  captured bodies larger than 1 MiB spill to private per-exchange files under
+  `<project>/bodies/` referenced from `http_bodies`, not stored inline.
 - Binary content is detected rather than decoded as text.
 - Sensitive values are tagged for masking, not removed from evidence.
 
@@ -250,8 +252,16 @@ with escaped values, so placeholder text inside evidence is never expanded and
 custom templates control layout. The built-in layout remains the default; false
 positives stay excluded unless requested, then appear within `{{findings}}`.
 
-Remaining roadmap (designed-for but not implemented): large-body file spill.
-This is documented here so the boundary is explicit rather than implied.
+Phase 15 notes: captured request and response bodies larger than 1 MiB are
+written atomically to private files (`<project>/bodies/<exchange-id>-<direction>.bin`,
+directory `0700`, file `0600`) during `insert_exchange`; `http_bodies` stores an
+empty inline blob with `spilled = 1` (migration `0011`). Spill happens at
+persistence time, not during streaming capture, so RAM remains bounded by
+`storage.max_body_bytes` and oversized captures are still truncated. Read-back
+verifies the stored SHA-256 and length consistency, returning corrupt-data
+errors when a file is missing or tampered. Clearing history and retention
+purges delete spill files; a failed insert removes newly written files and
+leaves an existing exchange's file untouched.
 
 ## 6. TLS interception workflow (Phase 3 implemented)
 

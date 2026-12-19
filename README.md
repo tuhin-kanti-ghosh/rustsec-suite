@@ -23,7 +23,9 @@ RustSec Suite sits between your browser or CLI tool and the target:
   Rule changes apply to the running proxy.
 - **History.** Raw request/response heads, decoded bodies, timings, and the scope
   decision, stored per project in SQLite. Sensitive header values stay masked until
-  you reveal them.
+  you reveal them. Captured request and response bodies larger than 1 MiB are
+  written to private files under the project's `bodies/` directory and deleted
+  when history is cleared or expires.
 - **Repeater.** Edit and resend any captured request, or start blank. Sends are
   scope-checked and recorded like proxied traffic.
 - **Auth profiles.** Save named header sets per project (for example a bearer
@@ -58,9 +60,11 @@ closing the window shuts it down cleanly.
 ## What it does not do
 
 HTTP/2 or QUIC interception (ALPN is `http/1.1` only), upstream mutual TLS,
-certificate-pinning bypass, redirect following in the Repeater, Intruder modes
-other than Sniper, and body spooling (captured bodies are capped in the
-database). Close-delimited bodies and bodies
+certificate-pinning bypass, redirect following in the Repeater, and Intruder
+modes other than Sniper. Captured bodies are capped in memory at
+`storage.max_body_bytes` (default 16 MiB); bytes beyond the cap are truncated,
+not buffered. Bodies larger than 1 MiB (within the cap) spill to private
+files in the project `bodies/` directory. Close-delimited bodies and bodies
 above the configured interception limit are forwarded without being paused;
 chunked bodies are paused only while their decoded size fits the limit, and an
 oversized chunked stream falls back to streaming with a warning. A buffered
@@ -171,6 +175,7 @@ Default roots come from the platform directories:
 | Data | `<platform data dir>/rustsec-suite/` |
 | Registry | `<data>/app.db` |
 | Projects | `<data>/projects/<slug>-<uuid8>/project.db` |
+| Captured bodies | `<data>/projects/<slug>-<uuid8>/bodies/` |
 | Logs | `<data>/logs/rustsec.log` |
 
 Override both roots for testing or portable use:
@@ -181,11 +186,13 @@ RUSTSEC_DATA_DIR=/tmp/rustsec/data \
 cargo run -p rustsec-app
 ```
 
-On Unix, application directories are created with mode 0700 and config, database,
-and log files with 0600. An existing group/world-accessible directory is rejected
-rather than silently chmodded. The log is append-only; rotate it yourself if you
-need retention limits. Captured exchanges older than `storage.retention_days`
-(default 30) are purged when a project opens, and you can clear history manually.
+On Unix, application directories are created with mode 0700, and config,
+database, log, and spilled-body files with 0600. An existing
+group/world-accessible directory is rejected rather than silently chmodded. The
+log is append-only; rotate it yourself if you need retention limits. Captured
+exchanges older than `storage.retention_days` (default 30) are purged when a
+project opens, and you can clear history manually; both remove spilled-body
+files.
 
 ## Workspace
 

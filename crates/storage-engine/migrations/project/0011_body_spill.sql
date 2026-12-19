@@ -1,0 +1,1 @@
+ALTER TABLE http_bodies ADD COLUMN spilled INTEGER NOT NULL DEFAULT 0 CHECK (spilled IN (0,1));

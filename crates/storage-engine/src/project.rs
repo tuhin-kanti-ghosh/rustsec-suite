@@ -23,6 +23,19 @@ pub struct ProjectMetadata {
 #[derive(Debug, Clone)]
 pub struct ProjectStore {
     pub(crate) pool: SqlitePool,
+    pub(crate) root: std::path::PathBuf,
+}
+
+fn project_root(path: &Path) -> Result<std::path::PathBuf, StorageError> {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| {
+            StorageError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{} has no parent directory", path.display()),
+            ))
+        })
 }
 
 impl ProjectStore {
@@ -30,12 +43,13 @@ impl ProjectStore {
         if path.exists() {
             return Err(StorageError::AlreadyExists(path.to_path_buf()));
         }
+        let root = project_root(path)?;
         let pool = connect(path).await?;
         if let Err(error) = sqlx::migrate!("./migrations/project").run(&pool).await {
             pool.close().await;
             return Err(error.into());
         }
-        let store = Self { pool };
+        let store = Self { pool, root };
         if let Err(error) = store.insert(metadata).await {
             store.pool.close().await;
             return Err(error);
@@ -44,9 +58,10 @@ impl ProjectStore {
     }
 
     pub async fn open(path: &Path) -> Result<Self, StorageError> {
+        let root = project_root(path)?;
         let pool = connect(path).await?;
         sqlx::migrate!("./migrations/project").run(&pool).await?;
-        Ok(Self { pool })
+        Ok(Self { pool, root })
     }
 
     async fn insert(&self, metadata: &ProjectMetadata) -> Result<(), StorageError> {

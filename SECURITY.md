@@ -97,7 +97,8 @@ The Phase 2 proxy now optionally intercepts TLS when the user enables it.
   every CONNECT is still scope/policy-checked first. Upstream verification uses OS
   native roots and is **never** disabled; there is no accept-invalid-certificates mode.
 - Intercepted exchanges are stored with the same plaintext-at-rest exposure as
-  plaintext captures (full decrypted heads/bodies in the project database).
+  plaintext captures (full decrypted heads/bodies in the project database and
+  spilled body files).
 
 - The proxy is off until the user starts it for the open project. It binds loopback by
   default; non-loopback addresses require `security.allow_remote_bind = true` in
@@ -108,9 +109,10 @@ The Phase 2 proxy now optionally intercepts TLS when the user enables it.
   unless the project explicitly opts in. All resolved addresses are checked, and the
   proxy connects only to the checked addresses.
 - Captured requests and responses are stored unencrypted in the project database
-  (filesystem permissions only). Treat project directories as sensitive: they contain
-  full headers and bodies, including credentials. Header values are masked in the UI
-  detail view by default, but the stored bytes are complete.
+  and, above 1 MiB, in `<project>/bodies/` files (filesystem permissions only).
+  Treat project directories as sensitive: they contain full headers and bodies,
+  including credentials. Header values are masked in the UI detail view by
+  default, but the stored bytes are complete.
 - Without interception, `CONNECT` tunnels remain opaque: payload is relayed but never
   inspected or stored, and upstream TLS verification is the client's. With
   interception on, the client verifies our minted leaf (signed by the local CA the
@@ -118,8 +120,8 @@ The Phase 2 proxy now optionally intercepts TLS when the user enables it.
 - The application makes no telemetry or cloud calls. Outbound connections exist only
   for proxied requests the user/clients initiate.
 - Project directories are created with 0700 permissions on Unix; configuration, database,
-  and log files are set to 0600. Existing group/world-accessible directories are rejected
-  instead of silently chmodded.
+  spilled body, and log files are set to 0600. Existing group/world-accessible directories
+  are rejected instead of silently chmodded.
 - Project names cannot escape the projects root; the slug plus UUID directory is created
   with a non-recursive create so collisions fail.
 - SQLite uses WAL mode and embedded migrations. A corrupt database returns an error and is
@@ -130,8 +132,9 @@ The Phase 2 proxy now optionally intercepts TLS when the user enables it.
 
 ## Known limitations
 
-- Phase 1 data at rest is protected by filesystem permissions only. SQLite databases are
-  not encrypted. Use full-disk encryption and a dedicated OS account for sensitive work.
+- Phase 1 data at rest is protected by filesystem permissions only. SQLite databases and
+  spilled body files are not encrypted. Use full-disk encryption and a dedicated OS
+  account for sensitive work.
 - The log file is append-only and has no built-in rotation; rotate it externally.
 - SQLite WAL and shared-memory sidecar files are created by SQLite with the same 0600 mode
   on Unix; the containing directory remains 0700.

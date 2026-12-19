@@ -8,6 +8,14 @@ versioning.
 
 ### Added
 
+- Large-body file spill: captured request and response bodies larger than 1 MiB
+  are written atomically to private (`0600`) files under `<project>/bodies/` and
+  referenced from `http_bodies` (migration `0011`) instead of stored inline.
+  Read-back verifies the stored SHA-256 and length, reporting missing or
+  tampered files as corrupt data. Clearing history and retention purges delete
+  spill files, and a failed insert removes newly written files without touching
+  an existing exchange. In-memory capture remains bounded by
+  `storage.max_body_bytes`; oversized captures stay truncated.
 - Report templates: per-project named HTML templates (migration `0010`) with
   fixed placeholders (`project_name`, `generated_at`, `disclaimer`, `scope`,
   `findings`, `scan_runs`). `{{findings}}` is required; bodies are validated on

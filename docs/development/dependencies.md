@@ -26,7 +26,7 @@ locked in `Cargo.lock`.
 | `serde_json` | 1 | Plugin hook JSON contract (engine stdin/stdout). |
 | `httparse` | 1.10 | Phase 2: HTTP head tokenization only; all framing validation is owned by the proxy crate. |
 | `http` | 1.x | Phase 2: URI parsing and status reason phrases in the proxy crate. |
-| `sha2` | 0.10 | Phase 2: SHA-256 digests of captured bodies in the proxy crate. |
+| `sha2` | 0.10 | SHA-256 digests of captured bodies in the proxy crate and spill-file verification in storage. |
 
 ## Deliberate omissions
 
