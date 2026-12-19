@@ -13,6 +13,7 @@
 | `0.7.x` (Phase 7) | Supported for security reports |
 | `0.8.x` (Phase 8) | Supported for security reports |
 | `0.9.x` (Phase 9) | Supported for security reports |
+| `0.10.x` (Phases 10-17) | Supported for security reports |
 
 ## Reporting a vulnerability
 
